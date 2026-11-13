@@ -1,0 +1,3 @@
+# Native service definitions (data, never a shell script).
+# Format: executable [argv ...] [respawn[=N]]
+# A bare respawn permits three restarts; N is bounded to 0..16.
