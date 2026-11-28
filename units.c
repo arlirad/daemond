@@ -25,9 +25,22 @@ struct parser {
     int          line_number;
     int          mode;
     int          exec_set;
-    int          restart_set;
     int          limit_set;
     int          working_directory_set;
+};
+
+/* Last matching key wins: every assignment rewrites both derived bits so the
+ * effective policy never mixes values from earlier occurrences. */
+struct restart_policy {
+    const char* name;
+    int         restart;
+    int         failure_only;
+};
+
+static const struct restart_policy restart_policies[] = {
+    {"no", 0, 0},
+    {"always", 1, 0},
+    {"on-failure", 1, 1},
 };
 
 static char* trim(char* text) {
@@ -96,21 +109,12 @@ static int scalar(char* text, char* out, size_t capacity) {
 }
 
 static int parse_restart(const char* value, struct unit* unit) {
-    if (!strcmp(value, "no")) {
-        unit->restart = 0;
+    for (size_t i = 0; i < sizeof restart_policies / sizeof restart_policies[0]; ++i) {
+        if (strcmp(value, restart_policies[i].name))
+            continue;
 
-        return 0;
-    }
-
-    if (!strcmp(value, "always")) {
-        unit->restart = 1;
-
-        return 0;
-    }
-
-    if (!strcmp(value, "on-failure")) {
-        unit->restart      = 1;
-        unit->failure_only = 1;
+        unit->restart      = restart_policies[i].restart;
+        unit->failure_only = restart_policies[i].failure_only;
 
         return 0;
     }
@@ -200,8 +204,7 @@ static int parse_top_level(struct parser* parser, char* text) {
         if (parse_restart(value, parser->unit) < 0)
             return fail(parser, "restart must be no, always or on-failure");
 
-        parser->restart_set = 1;
-        parser->mode        = UNIT_MODE_PROSE;
+        parser->mode = UNIT_MODE_PROSE;
 
         return 0;
     case KEY_RESTART_LIMIT:

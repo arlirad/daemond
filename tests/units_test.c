@@ -57,6 +57,90 @@ static void remove_root(void) {
     (void) system(command);
 }
 
+static void remove_file(const char* name) {
+    char path[240];
+
+    snprintf(path, sizeof path, "%s/%s", root, name);
+    (void) unlink(path);
+}
+
+static void test_duplicate_restart_keys(void) {
+    struct unit units[2];
+
+    int count = 0;
+
+    CHECK(write_file("dup.yaml", "exec: /bin/true\n"
+                                 "restart: always\n"
+                                 "restart: always\n") == 0);
+    CHECK(load(units, 2, &count) == 0);
+    CHECK(count == 1 && units[0].restart == 1);
+    CHECK(count == 1 && units[0].failure_only == 0);
+    CHECK(count == 1 && units[0].max_restarts == UNIT_DEFAULT_RESTARTS);
+    remove_file("dup.yaml");
+
+    CHECK(write_file("dup.yaml", "exec: /bin/true\n"
+                                 "restart: on-failure\n"
+                                 "restart: always\n") == 0);
+
+    count = 0;
+
+    CHECK(load(units, 2, &count) == 0);
+    CHECK(count == 1 && units[0].restart == 1);
+    CHECK(count == 1 && units[0].failure_only == 0);
+    remove_file("dup.yaml");
+
+    CHECK(write_file("dup.yaml", "exec: /bin/true\n"
+                                 "restart: always\n"
+                                 "restart: on-failure\n") == 0);
+
+    count = 0;
+
+    CHECK(load(units, 2, &count) == 0);
+    CHECK(count == 1 && units[0].restart == 1);
+    CHECK(count == 1 && units[0].failure_only == 1);
+    remove_file("dup.yaml");
+
+    CHECK(write_file("dup.yaml", "exec: /bin/true\n"
+                                 "restart: on-failure\n"
+                                 "restart: no\n") == 0);
+
+    count = 0;
+
+    CHECK(load(units, 2, &count) == 0);
+    CHECK(count == 1 && units[0].restart == 0);
+    CHECK(count == 1 && units[0].failure_only == 0);
+    CHECK(count == 1 && units[0].max_restarts == 0);
+    remove_file("dup.yaml");
+}
+
+static void test_reload_clears_stale_flags(void) {
+    struct unit units[2];
+
+    int count = 0;
+
+    CHECK(write_file("reload.yaml", "exec: /bin/true\nrestart: on-failure\n") == 0);
+    CHECK(load(units, 2, &count) == 0);
+    CHECK(count == 1 && units[0].restart == 1);
+    CHECK(count == 1 && units[0].failure_only == 1);
+
+    CHECK(write_file("reload.yaml", "exec: /bin/true\nrestart: always\n") == 0);
+
+    count = 0;
+
+    CHECK(load(units, 2, &count) == 0);
+    CHECK(count == 1 && units[0].restart == 1);
+    CHECK(count == 1 && units[0].failure_only == 0);
+
+    CHECK(write_file("reload.yaml", "exec: /bin/true\nrestart: no\n") == 0);
+
+    count = 0;
+
+    CHECK(load(units, 2, &count) == 0);
+    CHECK(count == 1 && units[0].restart == 0);
+    CHECK(count == 1 && units[0].failure_only == 0);
+    remove_file("reload.yaml");
+}
+
 static void test_parse(void) {
     CHECK(write_file("README", "ignored\n") == 0);
     CHECK(write_file("aaa.yaml", "description: \"quoted description # not a comment\"\n"
@@ -159,6 +243,16 @@ int main(void) {
     (void) system(command);
 
     test_default_restarts();
+
+    snprintf(command, sizeof command, "rm -rf %s/*", root);
+    (void) system(command);
+
+    test_duplicate_restart_keys();
+
+    snprintf(command, sizeof command, "rm -rf %s/*", root);
+    (void) system(command);
+
+    test_reload_clears_stale_flags();
 
     snprintf(command, sizeof command, "rm -rf %s/*", root);
     (void) system(command);

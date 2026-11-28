@@ -22,7 +22,10 @@ The parser accepts a controlled YAML subset: comments, `key: value` maps,
 block lists and maps introduced by `args:` and `environment:`, and single- or
 double-quoted scalars. Tabs, anchors, flow collections, multi-document files
 and unknown keys are rejected. A rejected unit stops startup with the file and
-line in the log; it is never silently ignored.
+line in the log; it is never silently ignored. A repeated key keeps its last
+value, so `restart: on-failure` followed by `restart: always` restarts after
+successful exits as well; `failure_only` is derived from that effective policy.
+A repeated `exec` is rejected because a unit must name exactly one program.
 
 `daemonctl status|start|stop|restart|validate|list` operates on the supervisor
 through `/run/daemon.sock`; `list` and `status` report unit names. The host
