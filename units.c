@@ -63,24 +63,91 @@ static char* trim(char* text) {
     return text;
 }
 
-static void strip_comment(char* text) {
-    char quote = '\0';
+static int is_blank(char character) {
+    return character == ' ' || character == '\t';
+}
 
-    for (char* cursor = text; *cursor; ++cursor) {
-        if (quote) {
-            if (*cursor == quote)
-                quote = '\0';
+/* The value of a line follows its key separator, or the dash of a block list
+ * item.  A quote only opens a quoted scalar when it is the first non-blank
+ * character of that value; an apostrophe in a plain scalar is literal. */
+static char* value_start(char* line) {
+    char* cursor = line;
+
+    while (is_blank(*cursor)) {
+        ++cursor;
+    }
+
+    if (*cursor == '-' && (!cursor[1] || is_blank(cursor[1])))
+        return cursor + 1;
+
+    char* colon = strchr(cursor, ':');
+
+    return colon ? colon + 1 : NULL;
+}
+
+/* Points just past the closing quote of the scalar opened at `open`, or NULL
+ * when the scalar does not close on this line.  `\` escapes the next byte in
+ * a double-quoted scalar and `''` is a literal apostrophe in a single-quoted
+ * one. */
+static char* quoted_end(char* open) {
+    const char quote = *open;
+
+    for (char* cursor = open + 1; *cursor; ++cursor) {
+        if (quote == '"' && *cursor == '\\' && cursor[1]) {
+            ++cursor;
 
             continue;
+        }
+
+        if (*cursor != quote)
+            continue;
+
+        if (quote == '\'' && cursor[1] == '\'') {
+            ++cursor;
+
+            continue;
+        }
+
+        return cursor + 1;
+    }
+
+    return NULL;
+}
+
+/* A '#' starts a comment at the beginning of a line or after a blank, except
+ * inside a quoted scalar, where it is literal. */
+static void strip_comment(char* line) {
+    char* first = line;
+
+    while (is_blank(*first)) {
+        ++first;
+    }
+
+    if (*first == '#') {
+        *first = '\0';
+
+        return;
+    }
+
+    char* cursor = line;
+    char* value  = value_start(line);
+
+    if (value) {
+        cursor = value;
+
+        while (is_blank(*cursor)) {
+            ++cursor;
         }
 
         if (*cursor == '"' || *cursor == '\'') {
-            quote = *cursor;
-
-            continue;
+            char* end = quoted_end(cursor);
+            if (end)
+                cursor = end;
         }
+    }
 
-        if (*cursor == '#') {
+    for (; *cursor; ++cursor) {
+        if (*cursor == '#' && (cursor == line || is_blank(cursor[-1]))) {
             *cursor = '\0';
 
             return;
@@ -88,17 +155,69 @@ static void strip_comment(char* text) {
     }
 }
 
+/* Strips matching outer quotes and resolves their YAML escapes in place:
+ * `''` in single quotes, and `\\`, `\"`, `\n`, `\t` and `\r` in double
+ * quotes.  Text without a closing quote is a plain scalar and is untouched. */
 static char* unquote(char* text) {
-    const size_t length = strlen(text);
+    const char quote = *text;
 
-    if (length >= 2 && ((text[0] == '"' && text[length - 1] == '"') ||
-                        (text[0] == '\'' && text[length - 1] == '\''))) {
-        ++text;
+    if (quote != '"' && quote != '\'')
+        return text;
 
-        text[length - 2] = '\0';
+    char* end = quoted_end(text);
+
+    if (!end || *end != '\0')
+        return text;
+
+    char* out = text + 1;
+
+    for (char* in = text + 1; in < end - 1; ++in) {
+        if (quote == '"' && *in == '\\' && in + 1 < end - 1) {
+            switch (*++in) {
+            case 'n':
+                *out++ = '\n';
+
+                break;
+            case 't':
+                *out++ = '\t';
+
+                break;
+            case 'r':
+                *out++ = '\r';
+
+                break;
+            case '"':
+                *out++ = '"';
+
+                break;
+            case '\\':
+                *out++ = '\\';
+
+                break;
+            default:
+                *out++ = '\\';
+                *out++ = *in;
+
+                break;
+            }
+
+            continue;
+        }
+
+        if (quote == '\'' && *in == '\'' && in + 1 < end - 1 && in[1] == '\'') {
+            *out++ = '\'';
+
+            ++in;
+
+            continue;
+        }
+
+        *out++ = *in;
     }
 
-    return text;
+    *out = '\0';
+
+    return text + 1;
 }
 
 static int scalar(char* text, char* out, size_t capacity) {
