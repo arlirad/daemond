@@ -564,9 +564,9 @@ static void handle_client(int client, struct service* services, int count) {
 
     reply[0] = '\0';
 
-    if (command.kind == CMD_STATUS) {
-        size_t used = 0;
+    size_t used = 0;
 
+    if (command.kind == CMD_STATUS) {
         char count_line[64];
 
         snprintf(count_line, sizeof count_line, "OK services=%d\n", count);
@@ -586,8 +586,6 @@ static void handle_client(int client, struct service* services, int count) {
         }
     }
     else if (command.kind == CMD_LIST) {
-        size_t used = 0;
-
         reply_append_literal(reply, sizeof reply, &used, "OK ");
 
         for (int i = 0; i < count; ++i) {
@@ -634,6 +632,10 @@ static void handle_client(int client, struct service* services, int count) {
     else {
         strcpy(reply, "ERR malformed request\n");
     }
+
+    used = strlen(reply);
+
+    reply_terminate_line(reply, sizeof reply, &used);
 
     if (write_all(client, reply, strlen(reply)) < 0)
         fprintf(stderr, "daemond: control reply failed: errno=%d\n", errno);
