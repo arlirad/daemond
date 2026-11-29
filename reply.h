@@ -17,3 +17,8 @@ void reply_append_field(char* buffer, size_t capacity, size_t* used, const char*
 /* Copy `text` into `out` using the same escaping as `reply_append_field` and
  * return the produced length. */
 size_t reply_escape(char* out, size_t capacity, const char* text);
+
+/* Guarantee the reply ends with the protocol's LF terminator.  When a writer
+ * filled the buffer there is no room to append one, so the final byte is
+ * replaced; the response stays bounded and always ends with LF. */
+void reply_terminate_line(char* buffer, size_t capacity, size_t* used);

@@ -54,3 +54,31 @@ size_t reply_escape(char* out, size_t capacity, const char* text) {
 
     return used;
 }
+
+void reply_terminate_line(char* buffer, size_t capacity, size_t* used) {
+    if (capacity == 0) {
+        *used = 0;
+
+        return;
+    }
+
+    if (*used >= capacity)
+        *used = capacity - 1;
+
+    if (*used == 0) {
+        if (capacity < 2)
+            return;
+
+        buffer[0] = '\n';
+
+        *used = 1;
+    }
+    else if (buffer[*used - 1] != '\n') {
+        if (*used < capacity - 1)
+            buffer[(*used)++] = '\n';
+        else
+            buffer[*used - 1] = '\n';
+    }
+
+    buffer[*used] = '\0';
+}

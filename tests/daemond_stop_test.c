@@ -19,6 +19,7 @@
 
 enum {
     REPLY_BYTES          = 4096,
+    LIST_NAME_MAX        = 64,
     START_TIMEOUT_MS     = 5000,
     REPLY_TIMEOUT_MS     = 10000,
     DAEMON_TIMEOUT_MS    = 10000,
@@ -422,6 +423,211 @@ static int prepare_protocol_case(char* rc_path, size_t rc_size) {
     return mkdir(rc_path, 0700);
 }
 
+static void remove_named_units(const char* directory, const char* const* names,
+                               int count) {
+    char unit_path[PATH_MAX];
+
+    for (int i = 0; i < count; ++i) {
+        snprintf(unit_path, sizeof unit_path, "%s/%s.yaml", directory, names[i]);
+        unlink(unit_path);
+    }
+
+    rmdir(directory);
+}
+
+static int prepare_named_units(const char* self, const char* tag,
+                               const char* const* names, int count, char* rc_path,
+                               size_t rc_size, char* service_path, size_t service_size) {
+    snprintf(rc_path, rc_size, "/tmp/astia-daemond-list-%s-%d", tag, (int) getpid());
+    snprintf(service_path, service_size, "/tmp/astia-daemond-list-svc-%s-%d", tag,
+             (int) getpid());
+
+    remove_named_units(rc_path, names, count);
+    unlink(service_path);
+    unlink(DAEMON_SOCKET_PATH);
+    unlink(DAEMON_SOCKET_FALLBACK);
+
+    if (mkdir(rc_path, 0700) < 0)
+        return -1;
+
+    if (symlink(self, service_path) < 0) {
+        rmdir(rc_path);
+
+        return -1;
+    }
+
+    for (int i = 0; i < count; ++i) {
+        char unit_path[PATH_MAX];
+
+        if (snprintf(unit_path, sizeof unit_path, "%s/%s.yaml", rc_path, names[i]) >=
+            (int) sizeof unit_path) {
+            remove_named_units(rc_path, names, count);
+            unlink(service_path);
+
+            return -1;
+        }
+
+        FILE* file = fopen(unit_path, "w");
+        if (!file) {
+            remove_named_units(rc_path, names, count);
+            unlink(service_path);
+
+            return -1;
+        }
+
+        const int failed =
+            fprintf(file, "exec: %s\nargs:\n  - graceful\n", service_path) < 0;
+
+        if (fclose(file) != 0 || failed) {
+            remove_named_units(rc_path, names, count);
+            unlink(service_path);
+
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
+static void build_list_reply(char* out, size_t size, const char* const* names,
+                             int count) {
+    int used = snprintf(out, size, "OK ");
+
+    for (int i = 0; i < count && used >= 0 && (size_t) used < size; ++i) {
+        used += snprintf(out + used, size - (size_t) used, "%s\n", names[i]);
+    }
+}
+
+static void repeated_name(char* out, size_t length, char fill) {
+    memset(out, fill, length);
+
+    out[length] = '\0';
+}
+
+static void run_list_case(const char* self, const char* tag, const char* const* names,
+                          int count, const char* expected) {
+    char rc_path[PATH_MAX];
+    char service_path[PATH_MAX];
+    char reply[REPLY_BYTES] = "";
+
+    char wanted[REPLY_BYTES * 2];
+
+    long long elapsed = 0;
+    int       daemon;
+    int       exited;
+    int       fd;
+    int       status = 0;
+    const int prepared =
+        prepare_named_units(self, tag, names, count, rc_path, sizeof rc_path,
+                            service_path, sizeof service_path);
+
+    CHECK(prepared == 0);
+
+    if (prepared < 0)
+        return;
+
+    daemon = spawn_daemon(rc_path);
+
+    CHECK(daemon > 0);
+
+    if (daemon <= 0) {
+        unlink(service_path);
+        remove_named_units(rc_path, names, count);
+        unlink(DAEMON_SOCKET_PATH);
+        unlink(DAEMON_SOCKET_FALLBACK);
+
+        return;
+    }
+
+    fd = connect_control(START_TIMEOUT_MS);
+
+    CHECK(fd >= 0);
+
+    if (fd >= 0) {
+        CHECK(send_all(fd, "CONFIG LIST\n") == 0);
+        CHECK(read_reply(fd, reply, sizeof reply) == 0);
+        CHECK(reply[0] != '\0');
+
+        if (reply[0] != '\0')
+            CHECK(reply[strlen(reply) - 1] == '\n');
+
+        if (expected) {
+            build_list_reply(wanted, sizeof wanted, names, count);
+            CHECK(!strcmp(reply, wanted));
+        }
+        else {
+            CHECK(strlen(reply) == DAEMON_RESPONSE_MAX - 1);
+            CHECK(strcmp(reply, "OK \n") != 0);
+        }
+
+        close(fd);
+    }
+
+    reply[0] = '\0';
+
+    CHECK(request("STOP\n", reply, sizeof reply, &elapsed) == 0);
+    CHECK(!strcmp(reply, "OK stopped\n"));
+
+    exited = wait_for_child(daemon, DAEMON_TIMEOUT_MS, &status);
+
+    CHECK(exited);
+
+    if (!exited) {
+        kill(daemon, SIGKILL);
+        (void) wait_for_child(daemon, 1000, &status);
+    }
+    else {
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
+
+    fprintf(stderr, "daemond_stop_test: list %s case done\n", tag);
+
+    unlink(service_path);
+    remove_named_units(rc_path, names, count);
+    unlink(DAEMON_SOCKET_PATH);
+    unlink(DAEMON_SOCKET_FALLBACK);
+}
+
+static void run_list_cases(const char* self) {
+    const char* one[] = {"unit"};
+
+    run_list_case(self, "one", one, 1, "OK unit\n");
+
+    char exact_storage[8][LIST_NAME_MAX];
+
+    const char* exact[8];
+
+    for (int i = 0; i < 7; ++i) {
+        repeated_name(exact_storage[i], LIST_NAME_MAX - 1, (char) ('a' + i));
+
+        exact[i] = exact_storage[i];
+    }
+
+    repeated_name(exact_storage[7], LIST_NAME_MAX - 5, 'h');
+
+    exact[7] = exact_storage[7];
+
+    char exact_reply[REPLY_BYTES];
+
+    build_list_reply(exact_reply, sizeof exact_reply, exact, 8);
+
+    CHECK(strlen(exact_reply) == DAEMON_RESPONSE_MAX - 1);
+
+    run_list_case(self, "exact", exact, 8, exact_reply);
+
+    char many_storage[10][LIST_NAME_MAX];
+
+    const char* many[10];
+
+    for (int i = 0; i < 10; ++i) {
+        repeated_name(many_storage[i], LIST_NAME_MAX - 1, (char) ('a' + i));
+
+        many[i] = many_storage[i];
+    }
+
+    run_list_case(self, "many", many, 10, 0);
+}
+
 static void run_protocol_case(void) {
     char      rc_path[PATH_MAX];
     char      reply[REPLY_BYTES] = "";
@@ -470,6 +676,24 @@ static void run_protocol_case(void) {
         CHECK(shutdown(fd, SHUT_WR) == 0);
         CHECK(read_reply(fd, reply, sizeof reply) == 0);
         CHECK(!strcmp(reply, "OK services=0\n"));
+
+        close(fd);
+    }
+
+    fd = connect_control(START_TIMEOUT_MS);
+
+    CHECK(fd >= 0);
+
+    if (fd >= 0) {
+        reply[0] = '\0';
+
+        CHECK(send_all(fd, "CONFIG LIST\n") == 0);
+        CHECK(read_reply(fd, reply, sizeof reply) == 0);
+        CHECK(!strcmp(reply, "OK \n"));
+        CHECK(reply[0] != '\0');
+
+        if (reply[0] != '\0')
+            CHECK(reply[strlen(reply) - 1] == '\n');
 
         close(fd);
     }
@@ -738,6 +962,7 @@ int main(int argc, char** argv) {
     }
 
     run_protocol_case();
+    run_list_cases(self);
     run_live_socket_case();
     run_stale_socket_case();
     run_regular_file_case();
