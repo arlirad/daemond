@@ -224,6 +224,88 @@ static void test_rejected(const char* text) {
     unlink(path);
 }
 
+static void test_name_charset(void) {
+    CHECK(unit_name_valid("valid-name_1.2", sizeof "valid-name_1.2" - 1));
+    CHECK(!unit_name_valid("", 0));
+    CHECK(!unit_name_valid("bad\nname", sizeof "bad\nname" - 1));
+    CHECK(!unit_name_valid("bad\rname", sizeof "bad\rname" - 1));
+    CHECK(!unit_name_valid("bad name", sizeof "bad name" - 1));
+    CHECK(!unit_name_valid("bad/name", sizeof "bad/name" - 1));
+    CHECK(!unit_name_valid(".", 1));
+    CHECK(!unit_name_valid("..", 2));
+    CHECK(!unit_name_valid("bad\0name", sizeof "bad\0name" - 1));
+    CHECK(!unit_name_valid("bad\x01name", sizeof "bad\x01name" - 1));
+    CHECK(!unit_name_valid("bad\\name", sizeof "bad\\name" - 1));
+}
+
+static void test_name_length(void) {
+    char name[UNIT_NAME_MAX + 1];
+
+    memset(name, 'a', sizeof name);
+
+    name[sizeof name - 1] = '\0';
+
+    CHECK(unit_name_valid(name, UNIT_NAME_MAX - 1));
+    CHECK(!unit_name_valid(name, UNIT_NAME_MAX));
+
+    CHECK(write_file("valid.yaml", "exec: /bin/true\n") == 0);
+
+    struct unit units[2];
+
+    int count = 0;
+
+    CHECK(load(units, 2, &count) == 0);
+    CHECK(count == 1 && !strcmp(units[0].name, "valid"));
+    remove_file("valid.yaml");
+
+    char filename[UNIT_NAME_MAX + 8];
+
+    memset(filename, 'b', UNIT_NAME_MAX - 1);
+
+    filename[UNIT_NAME_MAX - 1] = '\0';
+
+    strcat(filename, ".yaml");
+
+    CHECK(write_file(filename, "exec: /bin/true\n") == 0);
+
+    count = 0;
+
+    CHECK(load(units, 2, &count) == 0);
+    CHECK(count == 1 && strlen(units[0].name) == UNIT_NAME_MAX - 1);
+    remove_file(filename);
+
+    memset(filename, 'c', UNIT_NAME_MAX);
+
+    filename[UNIT_NAME_MAX] = '\0';
+
+    strcat(filename, ".yaml");
+
+    CHECK(write_file(filename, "exec: /bin/true\n") == 0);
+
+    count = 0;
+
+    CHECK(load(units, 2, &count) < 0);
+    remove_file(filename);
+}
+
+static void test_name_rejected_on_load(const char* filename) {
+    CHECK(write_file(filename, "exec: /bin/true\n") == 0);
+
+    struct unit units[2];
+
+    int count = 0;
+
+    CHECK(load(units, 2, &count) < 0);
+    remove_file(filename);
+}
+
+static void test_name_validation_on_load(void) {
+    test_name_rejected_on_load("bad\nname.yaml");
+    test_name_rejected_on_load("bad\rname.yaml");
+    test_name_rejected_on_load("bad name.yaml");
+    test_name_rejected_on_load("...yaml");
+}
+
 static void test_missing_directory(void) {
     struct unit units[1];
 
@@ -265,6 +347,13 @@ int main(void) {
     test_rejected("exec: /bin/true\nrestart-limit: 99\n");
     test_rejected("exec: /bin/true\nargs:\n\t- value\n");
     test_rejected("exec: /bin/true\n  stray\n");
+
+    snprintf(command, sizeof command, "rm -rf %s/*", root);
+    (void) system(command);
+
+    test_name_charset();
+    test_name_length();
+    test_name_validation_on_load();
 
     test_missing_directory();
     remove_root();

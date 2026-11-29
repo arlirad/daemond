@@ -35,9 +35,14 @@ struct unit {
     int max_restarts;
 };
 
+/* A unit name is a filename component, so it is limited to letters, digits,
+ * '.', '_' and '-' and must be shorter than UNIT_NAME_MAX.  Nothing that
+ * could separate a path or forge a protocol line is accepted. */
+int unit_name_valid(const char* name, size_t length);
+
 /* Load every *.yaml unit from `directory`, sorted by unit name.  A missing
- * directory is an empty configuration (count 0); a malformed unit is an
- * error that leaves the daemon unable to start. */
+ * directory is an empty configuration (count 0); a malformed unit or an
+ * unsafe unit name is an error that leaves the daemon unable to start. */
 int units_load(const char* directory, struct unit* units, int capacity, int* count);
 
 /* Rebuild argv/envp after the unit was copied or moved; the vectors point at

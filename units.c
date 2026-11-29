@@ -1,5 +1,7 @@
 #include "units.h"
 
+#include "reply.h"
+
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
@@ -414,6 +416,35 @@ static int compare_units(const void* left, const void* right) {
     return strcmp(a->name, b->name);
 }
 
+static int name_byte(unsigned char byte) {
+    return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
+           (byte >= '0' && byte <= '9') || byte == '.' || byte == '_' || byte == '-';
+}
+
+int unit_name_valid(const char* name, size_t length) {
+    if (length == 0 || length >= UNIT_NAME_MAX)
+        return 0;
+
+    if ((length == 1 && name[0] == '.') ||
+        (length == 2 && name[0] == '.' && name[1] == '.'))
+        return 0;
+
+    for (size_t index = 0; index < length; ++index) {
+        if (!name_byte((unsigned char) name[index]))
+            return 0;
+    }
+
+    return 1;
+}
+
+static void report_unit_name(const char* filename) {
+    char shown[UNIT_NAME_MAX * 4 + 1];
+
+    reply_escape(shown, sizeof shown, filename);
+
+    fprintf(stderr, "daemond: unit name rejected: %s\n", shown);
+}
+
 int units_load(const char* directory, struct unit* units, int capacity, int* count) {
     *count = 0;
 
@@ -469,7 +500,7 @@ int units_load(const char* directory, struct unit* units, int capacity, int* cou
         if (name_length >= sizeof name) {
             closedir(handle);
 
-            fprintf(stderr, "daemond: unit name too long: %s\n", entry->d_name);
+            report_unit_name(entry->d_name);
 
             return -1;
         }
@@ -477,6 +508,14 @@ int units_load(const char* directory, struct unit* units, int capacity, int* cou
         memcpy(name, entry->d_name, name_length);
 
         name[name_length] = '\0';
+
+        if (!unit_name_valid(name, name_length)) {
+            closedir(handle);
+
+            report_unit_name(entry->d_name);
+
+            return -1;
+        }
 
         if (parse_unit(path, name, &units[*count]) < 0) {
             closedir(handle);

@@ -28,6 +28,9 @@ successful exits as well; `failure_only` is derived from that effective policy.
 A repeated `exec` is rejected because a unit must name exactly one program.
 
 `daemonctl status|start|stop|restart|validate|list` operates on the supervisor
-through `/run/daemon.sock`; `list` and `status` report unit names. The host
-tests under `tests/` cover the parser, restart policy, stop escalation and
-control-socket framing.
+through `/run/daemon.sock`; `list` and `status` report unit names. A unit name
+must be shorter than 64 bytes and contain only letters, digits, `.`, `_` and
+`-`; a name with whitespace, control bytes or path separators is rejected
+instead of being echoed into a reply. The host tests under `tests/` cover the
+parser, restart policy, unit-name validation, reply escaping, stop escalation
+and control-socket framing.

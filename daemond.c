@@ -1,5 +1,6 @@
 #include "daemond.h"
 
+#include "reply.h"
 #include "stop.h"
 #include "units.h"
 #include <daemon_protocol.h>
@@ -408,24 +409,6 @@ static int write_all(int fd, const void* data, size_t length) {
     return 0;
 }
 
-static void append_text(char* buffer, size_t* used, const char* text) {
-    size_t length, room;
-
-    if (*used >= DAEMON_RESPONSE_MAX - 1)
-        return;
-
-    length = strlen(text);
-    room   = DAEMON_RESPONSE_MAX - 1 - *used;
-
-    if (length > room)
-        length = room;
-
-    memcpy(buffer + *used, text, length);
-
-    *used += length;
-    buffer[*used] = '\0';
-}
-
 static long long monotonic_ms(void) {
     struct timespec now;
 
@@ -583,29 +566,33 @@ static void handle_client(int client, struct service* services, int count) {
 
     if (command.kind == CMD_STATUS) {
         size_t used = 0;
-        char   status_line[128];
 
-        snprintf(status_line, sizeof status_line, "OK services=%d\n", count);
-        append_text(reply, &used, status_line);
+        char count_line[64];
+
+        snprintf(count_line, sizeof count_line, "OK services=%d\n", count);
+        reply_append_literal(reply, sizeof reply, &used, count_line);
 
         for (int i = 0; i < count; ++i) {
+            char status_line[128];
+
             snprintf(status_line, sizeof status_line,
-                     "service=%s state=%s restart=%d pid=%d pgid=%d error=%d\n",
-                     services[i].unit.name,
+                     " state=%s restart=%d pid=%d pgid=%d error=%d\n",
                      services[i].pid >= 0 && services[i].enabled ? "running" : "stopped",
                      services[i].restarts, services[i].pid, services[i].pgid,
                      services[i].last_error);
-            append_text(reply, &used, status_line);
+            reply_append_literal(reply, sizeof reply, &used, "service=");
+            reply_append_field(reply, sizeof reply, &used, services[i].unit.name);
+            reply_append_literal(reply, sizeof reply, &used, status_line);
         }
     }
     else if (command.kind == CMD_LIST) {
         size_t used = 0;
 
-        append_text(reply, &used, "OK ");
+        reply_append_literal(reply, sizeof reply, &used, "OK ");
 
         for (int i = 0; i < count; ++i) {
-            append_text(reply, &used, services[i].unit.name);
-            append_text(reply, &used, "\n");
+            reply_append_field(reply, sizeof reply, &used, services[i].unit.name);
+            reply_append_literal(reply, sizeof reply, &used, "\n");
         }
     }
     else if (command.kind == CMD_VALIDATE) {
