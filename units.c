@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { UNIT_LINE_MAX = 512 };
+enum { UNIT_LINE_MAX = 511 };
 
 enum line_status { LINE_OK, LINE_EOF, LINE_ERROR, LINE_TOO_LONG, LINE_NUL };
 
@@ -203,7 +203,7 @@ static enum line_status read_line(FILE* file, char* line, size_t capacity,
         if (character == '\n')
             break;
 
-        if (used + 1 >= capacity)
+        if (used == capacity - 1)
             return LINE_TOO_LONG;
 
         line[used++] = (char) character;
@@ -368,7 +368,7 @@ static int parse_unit(const char* path, const char* name, struct unit* unit) {
     struct parser parser = {
         .unit = unit, .name = name, .line_number = 0, .mode = UNIT_MODE_PROSE};
 
-    char line[UNIT_LINE_MAX];
+    char line[UNIT_LINE_MAX + 1];
 
     for (;;) {
         size_t length = 0;

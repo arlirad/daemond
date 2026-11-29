@@ -27,10 +27,10 @@ value, so `restart: on-failure` followed by `restart: always` restarts after
 successful exits as well; `failure_only` is derived from that effective policy.
 A repeated `exec` is rejected because a unit must name exactly one program.
 A unit file must be read in full: a read error, an embedded NUL byte, an
-overlong line or a failed close rejects the unit, so a truncated file is never
-loaded with the fields parsed before the fault. A final line without a trailing
-newline is a complete line and is accepted; a zero-length file is rejected
-because it has no `exec`.
+overlong line (more than 511 bytes) or a failed close rejects the unit, so a
+truncated file is never loaded with the fields parsed before the fault. A final
+line without a trailing newline is a complete line and is accepted; a
+zero-length file is rejected because it has no `exec`.
 
 `daemonctl status|start|stop|restart|validate|list` operates on the supervisor
 through `/run/daemon.sock`; `list` and `status` report unit names. A unit name

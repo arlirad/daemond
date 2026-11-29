@@ -424,6 +424,98 @@ static void test_final_line_without_newline(void) {
     remove_file("line.yaml");
 }
 
+static int load_captured(struct unit* units, int capacity, int* count, char* log,
+                         size_t log_size) {
+    char path[240];
+
+    snprintf(path, sizeof path, "%s/stderr.log", root);
+
+    fflush(stderr);
+
+    FILE* capture = fopen(path, "w");
+    if (!capture)
+        return -1;
+
+    const int saved = dup(fileno(stderr));
+
+    if (saved < 0 || dup2(fileno(capture), fileno(stderr)) < 0) {
+        if (saved >= 0)
+            close(saved);
+
+        fclose(capture);
+
+        return -1;
+    }
+
+    const int result = load(units, capacity, count);
+
+    fflush(stderr);
+    dup2(saved, fileno(stderr));
+    close(saved);
+    fclose(capture);
+
+    FILE* file = fopen(path, "r");
+
+    log[0] = '\0';
+
+    if (file) {
+        size_t got = fread(log, 1, log_size - 1, file);
+
+        log[got] = '\0';
+
+        fclose(file);
+    }
+
+    return result;
+}
+
+static void check_line_length(size_t content, int newline, int accepted) {
+    const char header[] = "exec: /bin/true\n";
+    const char prefix[] = "description: ";
+    char       text[600];
+
+    size_t used = sizeof header - 1;
+
+    memcpy(text, header, used);
+    memcpy(text + used, prefix, sizeof prefix - 1);
+    memset(text + used + sizeof prefix - 1, 'a', content - (sizeof prefix - 1));
+
+    used += content;
+
+    if (newline)
+        text[used++] = '\n';
+
+    CHECK(write_data("line.yaml", text, used) == 0);
+
+    struct unit units[1];
+
+    char log[512];
+
+    int count = 0;
+
+    const int result = load_captured(units, 1, &count, log, sizeof log);
+
+    CHECK((result == 0) == accepted);
+    CHECK(count == (accepted ? 1 : 0));
+
+    if (accepted)
+        CHECK(count == 1 && !strcmp(units[0].exec, "/bin/true"));
+    else
+        CHECK(strstr(log, "line too long") != NULL);
+
+    remove_file("line.yaml");
+}
+
+static void test_line_length_boundary(void) {
+    check_line_length(300, 1, 1);
+    check_line_length(510, 0, 1);
+    check_line_length(510, 1, 1);
+    check_line_length(511, 0, 1);
+    check_line_length(511, 1, 1);
+    check_line_length(512, 0, 0);
+    check_line_length(512, 1, 0);
+}
+
 static void test_empty_file_rejected(void) {
     struct unit units[1];
 
@@ -504,6 +596,7 @@ int main(void) {
 
     test_read_error_rejected();
     test_final_line_without_newline();
+    test_line_length_boundary();
     test_empty_file_rejected();
     test_nul_byte_rejected();
 
