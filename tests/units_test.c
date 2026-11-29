@@ -243,6 +243,62 @@ static void test_parse(void) {
     CHECK(units[1].max_restarts == 0);
 }
 
+static void test_scalar_quoting(void) {
+    struct unit units[2];
+
+    int count = 0;
+
+    CHECK(write_file("quote.yaml", "# note: a comment line with a colon\n"
+                                   "description: it's fine\n"
+                                   "exec: \"/bin/true\"\n"
+                                   "args:\n"
+                                   "    - don't stop # note\n"
+                                   "    - 'tis plain # note\n"
+                                   "    - \"hash # literal\"\n"
+                                   "    - plain # comment\n"
+                                   "    - \"say \\\"hi\\\" # literal\"\n"
+                                   "    - 'it''s # literal'\n"
+                                   "    - a#b\n"
+                                   "working-directory: '/tmp'\n"
+                                   "environment:\n"
+                                   "    HASH: \"a # b\"\n") == 0);
+    CHECK(load(units, 2, &count) == 0);
+    CHECK(count == 1);
+
+    if (count == 1) {
+        CHECK(!strcmp(units[0].exec, "/bin/true"));
+        CHECK(!strcmp(units[0].working_directory, "/tmp"));
+        CHECK(units[0].argc == 7);
+        CHECK(!strcmp(units[0].argv[1], "don't stop"));
+        CHECK(!strcmp(units[0].argv[2], "'tis plain"));
+        CHECK(!strcmp(units[0].argv[3], "hash # literal"));
+        CHECK(!strcmp(units[0].argv[4], "plain"));
+        CHECK(!strcmp(units[0].argv[5], "say \"hi\" # literal"));
+        CHECK(!strcmp(units[0].argv[6], "it's # literal"));
+        CHECK(!strcmp(units[0].argv[7], "a#b"));
+        CHECK(units[0].envc == 1);
+        CHECK(!strcmp(units[0].envp[0], "HASH=a # b"));
+    }
+
+    remove_file("quote.yaml");
+
+    CHECK(write_file("quote.yaml", "exec: '/bin/true' # trailing\n") == 0);
+
+    count = 0;
+
+    CHECK(load(units, 2, &count) == 0);
+    CHECK(count == 1 && !strcmp(units[0].exec, "/bin/true"));
+    remove_file("quote.yaml");
+
+    CHECK(write_file("quote.yaml", "exec: /bin/true # trailing\n") == 0);
+
+    count = 0;
+
+    CHECK(load(units, 2, &count) == 0);
+    CHECK(count == 1 && !strcmp(units[0].exec, "/bin/true"));
+    remove_file("quote.yaml");
+}
+
 static void test_default_restarts(void) {
     CHECK(write_file("only.yaml", "exec: /bin/true\nrestart: always\n") == 0);
 
@@ -464,6 +520,11 @@ int main(void) {
     test_parse();
 
     char command[200];
+
+    snprintf(command, sizeof command, "rm -rf %s/*", root);
+    (void) system(command);
+
+    test_scalar_quoting();
 
     snprintf(command, sizeof command, "rm -rf %s/*", root);
     (void) system(command);
