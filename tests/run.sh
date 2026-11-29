@@ -16,7 +16,7 @@ $cc $cflags -I "$root/daemond" \
 "$out/stop_test"
 
 # shellcheck disable=SC2086
-$cc $cflags -I "$root/daemond" \
+$cc $cflags -I "$root/daemond" -I "$root/libc/include" \
     "$root/daemond/tests/reply_test.c" "$root/daemond/reply.c" \
     -o "$out/reply_test"
 "$out/reply_test"

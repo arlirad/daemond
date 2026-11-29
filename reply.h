@@ -7,12 +7,14 @@
  * literals and preformatted internal text; `reply_append_field` is for fields
  * that originate outside the daemon and renders control bytes as \xNN. */
 
-/* Append `text`, truncating to the buffer's capacity. */
-void reply_append_literal(char* buffer, size_t capacity, size_t* used, const char* text);
+/* Append `text`, writing only as much as fits and returning -1 when part of
+ * it did not fit.  A full write returns 0. */
+int reply_append_literal(char* buffer, size_t capacity, size_t* used, const char* text);
 
 /* Append an external field, escaping control bytes (0x00..0x1f, 0x7f) as
- * \xNN so the field cannot terminate or forge a reply line. */
-void reply_append_field(char* buffer, size_t capacity, size_t* used, const char* text);
+ * \xNN so the field cannot terminate or forge a reply line.  Returns -1 when
+ * the escaped field did not fit, 0 otherwise. */
+int reply_append_field(char* buffer, size_t capacity, size_t* used, const char* text);
 
 /* Copy `text` into `out` using the same escaping as `reply_append_field` and
  * return the produced length. */

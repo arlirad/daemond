@@ -1,4 +1,5 @@
 #include "reply.h"
+#include <daemon_protocol.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -81,8 +82,7 @@ static void test_field_truncation_never_leaks_control(void) {
 
     buffer[0] = '\0';
 
-    reply_append_field(buffer, sizeof buffer, &used, "\n\n");
-
+    CHECK(reply_append_field(buffer, sizeof buffer, &used, "\n\n") == -1);
     CHECK(strchr(buffer, '\n') == NULL);
     CHECK(used == sizeof buffer - 1);
 }
@@ -94,12 +94,24 @@ static void test_literal_is_bounded(void) {
 
     buffer[0] = '\0';
 
-    reply_append_literal(buffer, sizeof buffer, &used, "abcdef");
+    CHECK(reply_append_literal(buffer, sizeof buffer, &used, "abcdef") == -1);
     CHECK(!strcmp(buffer, "abcd"));
     CHECK(used == 4);
 
-    reply_append_literal(buffer, sizeof buffer, &used, "more");
+    CHECK(reply_append_literal(buffer, sizeof buffer, &used, "more") == -1);
     CHECK(!strcmp(buffer, "abcd"));
+}
+
+static void test_full_append_reports_success(void) {
+    char buffer[16];
+
+    size_t used = 0;
+
+    buffer[0] = '\0';
+
+    CHECK(reply_append_literal(buffer, sizeof buffer, &used, "service=") == 0);
+    CHECK(reply_append_field(buffer, sizeof buffer, &used, "a\tb") == 0);
+    CHECK(!strcmp(buffer, "service=a\\x09b"));
 }
 
 static void test_escape_copy(void) {
@@ -158,17 +170,63 @@ static void test_terminate_appends_before_limit(void) {
     CHECK(used == strlen("OK \n"));
 }
 
+static void test_exact_capacity_keeps_line_end(void) {
+    static char text[DAEMON_RESPONSE_MAX + 1];
+    char        buffer[DAEMON_RESPONSE_MAX + 1];
+
+    memset(text, 'x', DAEMON_RESPONSE_MAX);
+
+    text[DAEMON_RESPONSE_MAX - 1] = '\n';
+    text[DAEMON_RESPONSE_MAX]     = '\0';
+
+    size_t used = 0;
+
+    buffer[0] = '\0';
+
+    CHECK(reply_append_literal(buffer, sizeof buffer, &used, text) == 0);
+    CHECK(used == DAEMON_RESPONSE_MAX);
+
+    reply_terminate_line(buffer, sizeof buffer, &used);
+
+    CHECK(used == DAEMON_RESPONSE_MAX);
+    CHECK(buffer[used - 1] == '\n');
+}
+
+static void test_exact_capacity_replaces_unterminated_tail(void) {
+    static char text[DAEMON_RESPONSE_MAX + 1];
+    char        buffer[DAEMON_RESPONSE_MAX + 1];
+
+    memset(text, 'x', DAEMON_RESPONSE_MAX);
+
+    text[DAEMON_RESPONSE_MAX] = '\0';
+
+    size_t used = 0;
+
+    buffer[0] = '\0';
+
+    CHECK(reply_append_literal(buffer, sizeof buffer, &used, text) == 0);
+    CHECK(used == DAEMON_RESPONSE_MAX);
+
+    reply_terminate_line(buffer, sizeof buffer, &used);
+
+    CHECK(used == DAEMON_RESPONSE_MAX);
+    CHECK(buffer[used - 1] == '\n');
+}
+
 int main(void) {
     test_field_escapes_line_breaks();
     test_field_escapes_every_control_byte();
     test_field_keeps_printable_text();
     test_field_truncation_never_leaks_control();
     test_literal_is_bounded();
+    test_full_append_reports_success();
     test_escape_copy();
     test_terminate_empty_line();
     test_terminate_keeps_existing_line_end();
     test_terminate_replaces_full_buffer_tail();
     test_terminate_appends_before_limit();
+    test_exact_capacity_keeps_line_end();
+    test_exact_capacity_replaces_unterminated_tail();
 
     if (failures) {
         fprintf(stderr, "reply_test: %d failure(s)\n", failures);

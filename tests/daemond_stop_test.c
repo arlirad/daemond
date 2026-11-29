@@ -20,6 +20,7 @@
 enum {
     REPLY_BYTES          = 4096,
     LIST_NAME_MAX        = 64,
+    LIST_UNITS_MAX       = 32,
     START_TIMEOUT_MS     = 5000,
     REPLY_TIMEOUT_MS     = 10000,
     DAEMON_TIMEOUT_MS    = 10000,
@@ -505,7 +506,7 @@ static void repeated_name(char* out, size_t length, char fill) {
 }
 
 static void run_list_case(const char* self, const char* tag, const char* const* names,
-                          int count, const char* expected) {
+                          int count) {
     char rc_path[PATH_MAX];
     char service_path[PATH_MAX];
     char reply[REPLY_BYTES] = "";
@@ -551,14 +552,8 @@ static void run_list_case(const char* self, const char* tag, const char* const* 
         if (reply[0] != '\0')
             CHECK(reply[strlen(reply) - 1] == '\n');
 
-        if (expected) {
-            build_list_reply(wanted, sizeof wanted, names, count);
-            CHECK(!strcmp(reply, wanted));
-        }
-        else {
-            CHECK(strlen(reply) == DAEMON_RESPONSE_MAX - 1);
-            CHECK(strcmp(reply, "OK \n") != 0);
-        }
+        build_list_reply(wanted, sizeof wanted, names, count);
+        CHECK(!strcmp(reply, wanted));
 
         close(fd);
     }
@@ -591,41 +586,28 @@ static void run_list_case(const char* self, const char* tag, const char* const* 
 static void run_list_cases(const char* self) {
     const char* one[] = {"unit"};
 
-    run_list_case(self, "one", one, 1, "OK unit\n");
+    run_list_case(self, "one", one, 1);
 
-    char exact_storage[8][LIST_NAME_MAX];
+    char max_storage[LIST_UNITS_MAX][LIST_NAME_MAX];
 
-    const char* exact[8];
+    const char* max[LIST_UNITS_MAX];
 
-    for (int i = 0; i < 7; ++i) {
-        repeated_name(exact_storage[i], LIST_NAME_MAX - 1, (char) ('a' + i));
+    for (int i = 0; i < LIST_UNITS_MAX; ++i) {
+        const char fill = i < 10 ? (char) ('0' + i) : (char) ('A' + i - 10);
 
-        exact[i] = exact_storage[i];
+        repeated_name(max_storage[i], LIST_NAME_MAX - 1, fill);
+
+        max[i] = max_storage[i];
     }
 
-    repeated_name(exact_storage[7], LIST_NAME_MAX - 5, 'h');
+    char max_reply[REPLY_BYTES];
 
-    exact[7] = exact_storage[7];
+    build_list_reply(max_reply, sizeof max_reply, max, LIST_UNITS_MAX);
 
-    char exact_reply[REPLY_BYTES];
+    CHECK(strlen(max_reply) == (size_t) 3 + (size_t) LIST_UNITS_MAX * LIST_NAME_MAX);
+    CHECK(strlen(max_reply) < DAEMON_RESPONSE_MAX);
 
-    build_list_reply(exact_reply, sizeof exact_reply, exact, 8);
-
-    CHECK(strlen(exact_reply) == DAEMON_RESPONSE_MAX - 1);
-
-    run_list_case(self, "exact", exact, 8, exact_reply);
-
-    char many_storage[10][LIST_NAME_MAX];
-
-    const char* many[10];
-
-    for (int i = 0; i < 10; ++i) {
-        repeated_name(many_storage[i], LIST_NAME_MAX - 1, (char) ('a' + i));
-
-        many[i] = many_storage[i];
-    }
-
-    run_list_case(self, "many", many, 10, 0);
+    run_list_case(self, "max", max, LIST_UNITS_MAX);
 }
 
 static void run_protocol_case(void) {

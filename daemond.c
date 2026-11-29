@@ -511,7 +511,7 @@ static enum request_status receive_request(int client, char* request, size_t cap
  * `ps`. */
 static void handle_client(int client, struct service* services, int count) {
     char request[DAEMON_PROTOCOL_MAX];
-    char reply[DAEMON_RESPONSE_MAX];
+    char reply[DAEMON_RESPONSE_MAX + 1];
 
     struct command command;
 
@@ -567,10 +567,14 @@ static void handle_client(int client, struct service* services, int count) {
     size_t used = 0;
 
     if (command.kind == CMD_STATUS) {
+        int overflow = 0;
+
         char count_line[64];
 
         snprintf(count_line, sizeof count_line, "OK services=%d\n", count);
-        reply_append_literal(reply, sizeof reply, &used, count_line);
+
+        if (reply_append_literal(reply, sizeof reply, &used, count_line) < 0)
+            overflow = 1;
 
         for (int i = 0; i < count; ++i) {
             char status_line[128];
@@ -580,18 +584,38 @@ static void handle_client(int client, struct service* services, int count) {
                      services[i].pid >= 0 && services[i].enabled ? "running" : "stopped",
                      services[i].restarts, services[i].pid, services[i].pgid,
                      services[i].last_error);
-            reply_append_literal(reply, sizeof reply, &used, "service=");
-            reply_append_field(reply, sizeof reply, &used, services[i].unit.name);
-            reply_append_literal(reply, sizeof reply, &used, status_line);
+
+            if (reply_append_literal(reply, sizeof reply, &used, "service=") < 0)
+                overflow = 1;
+
+            if (reply_append_field(reply, sizeof reply, &used, services[i].unit.name) < 0)
+                overflow = 1;
+
+            if (reply_append_literal(reply, sizeof reply, &used, status_line) < 0)
+                overflow = 1;
         }
+
+        if (overflow)
+            snprintf(reply, sizeof reply, "ERR reply exceeds %d bytes\n",
+                     DAEMON_RESPONSE_MAX);
     }
     else if (command.kind == CMD_LIST) {
-        reply_append_literal(reply, sizeof reply, &used, "OK ");
+        int overflow = 0;
+
+        if (reply_append_literal(reply, sizeof reply, &used, "OK ") < 0)
+            overflow = 1;
 
         for (int i = 0; i < count; ++i) {
-            reply_append_field(reply, sizeof reply, &used, services[i].unit.name);
-            reply_append_literal(reply, sizeof reply, &used, "\n");
+            if (reply_append_field(reply, sizeof reply, &used, services[i].unit.name) < 0)
+                overflow = 1;
+
+            if (reply_append_literal(reply, sizeof reply, &used, "\n") < 0)
+                overflow = 1;
         }
+
+        if (overflow)
+            snprintf(reply, sizeof reply, "ERR reply exceeds %d bytes\n",
+                     DAEMON_RESPONSE_MAX);
     }
     else if (command.kind == CMD_VALIDATE) {
         strcpy(reply, "OK valid\n");
