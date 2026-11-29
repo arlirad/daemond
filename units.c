@@ -10,6 +10,8 @@
 
 enum { UNIT_LINE_MAX = 512 };
 
+enum line_status { LINE_OK, LINE_EOF, LINE_ERROR, LINE_TOO_LONG, LINE_NUL };
+
 enum unit_key {
     KEY_NONE,
     KEY_DESCRIPTION,
@@ -169,6 +171,50 @@ static int fail(struct parser* parser, const char* message) {
     return -1;
 }
 
+static int fail_errno(struct parser* parser, const char* message, int error) {
+    fprintf(stderr, "daemond: unit %s:%d: %s: errno=%d\n", parser->name,
+            parser->line_number, message, error);
+
+    return -1;
+}
+
+/* Reads one line without its terminator.  A final line that ends at EOF is a
+ * complete line; a read error, an overlong line and an embedded NUL are
+ * distinguishable failures so the caller never parses a truncated unit. */
+static enum line_status read_line(FILE* file, char* line, size_t capacity,
+                                  size_t* length) {
+    size_t used = 0;
+
+    for (;;) {
+        int character = fgetc(file);
+        if (character == EOF) {
+            if (ferror(file))
+                return LINE_ERROR;
+
+            if (used == 0)
+                return LINE_EOF;
+
+            break;
+        }
+
+        if (character == '\0')
+            return LINE_NUL;
+
+        if (character == '\n')
+            break;
+
+        if (used + 1 >= capacity)
+            return LINE_TOO_LONG;
+
+        line[used++] = (char) character;
+    }
+
+    line[used] = '\0';
+    *length    = used;
+
+    return LINE_OK;
+}
+
 static int parse_top_level(struct parser* parser, char* text) {
     char* colon = strchr(text, ':');
     if (!colon)
@@ -324,19 +370,35 @@ static int parse_unit(const char* path, const char* name, struct unit* unit) {
 
     char line[UNIT_LINE_MAX];
 
-    while (fgets(line, sizeof line, file)) {
+    for (;;) {
+        size_t length = 0;
+
+        enum line_status status = read_line(file, line, sizeof line, &length);
+
+        if (status == LINE_EOF)
+            break;
+
         ++parser.line_number;
 
-        size_t length = strlen(line);
+        if (status == LINE_ERROR) {
+            int error = errno;
 
-        if (length == sizeof line - 1 && line[length - 1] != '\n' && !feof(file)) {
+            fclose(file);
+
+            return fail_errno(&parser, "read failed", error);
+        }
+
+        if (status == LINE_TOO_LONG) {
             fclose(file);
 
             return fail(&parser, "line too long");
         }
 
-        if (length && line[length - 1] == '\n')
-            line[--length] = '\0';
+        if (status == LINE_NUL) {
+            fclose(file);
+
+            return fail(&parser, "NUL byte in unit file");
+        }
 
         if (length && line[length - 1] == '\r')
             line[--length] = '\0';
@@ -381,7 +443,13 @@ static int parse_unit(const char* path, const char* name, struct unit* unit) {
         }
     }
 
-    fclose(file);
+    if (fclose(file) != 0) {
+        int error = errno;
+
+        fprintf(stderr, "daemond: unit %s: close failed: errno=%d\n", name, error);
+
+        return -1;
+    }
 
     if (!parser.exec_set) {
         fprintf(stderr, "daemond: unit %s: missing 'exec'\n", name);
@@ -466,7 +534,25 @@ int units_load(const char* directory, struct unit* units, int capacity, int* cou
 
     struct dirent* entry = NULL;
 
-    while ((entry = readdir(handle)) != NULL) {
+    for (;;) {
+        errno = 0;
+        entry = readdir(handle);
+
+        if (!entry) {
+            if (errno != 0) {
+                int error = errno;
+
+                closedir(handle);
+
+                fprintf(stderr, "daemond: read unit directory %s failed: errno=%d\n",
+                        directory, error);
+
+                return -1;
+            }
+
+            break;
+        }
+
         if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
             continue;
 
@@ -517,16 +603,27 @@ int units_load(const char* directory, struct unit* units, int capacity, int* cou
             return -1;
         }
 
-        if (parse_unit(path, name, &units[*count]) < 0) {
+        struct unit candidate;
+
+        if (parse_unit(path, name, &candidate) < 0) {
             closedir(handle);
 
             return -1;
         }
 
+        units[*count] = candidate;
+
         ++*count;
     }
 
-    closedir(handle);
+    if (closedir(handle) != 0) {
+        int error = errno;
+
+        fprintf(stderr, "daemond: close unit directory %s failed: errno=%d\n", directory,
+                error);
+
+        return -1;
+    }
 
     qsort(units, (size_t) *count, sizeof *units, compare_units);
 

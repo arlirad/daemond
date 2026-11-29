@@ -24,7 +24,9 @@ $cc $cflags -I "$root/daemond" \
 # shellcheck disable=SC2086
 $cc $cflags -I "$root/daemond" \
     "$root/daemond/tests/units_test.c" "$root/daemond/units.c" \
-    "$root/daemond/reply.c" -o "$out/units_test"
+    "$root/daemond/reply.c" \
+    -Wl,--wrap=fopen -Wl,--wrap=fgetc -Wl,--wrap=ferror \
+    -o "$out/units_test"
 "$out/units_test"
 
 socket_path="${TMPDIR:-/tmp}/astia-daemond-$$.sock"

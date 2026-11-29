@@ -1,12 +1,59 @@
 #include "units.h"
 #include <sys/stat.h>
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 static int failures;
+
+static const char* fault_path;
+static long        fault_skip;
+static FILE*       fault_stream;
+static int         fault_hits;
+static int         fault_error;
+
+FILE* __real_fopen(const char* path, const char* mode);
+int   __real_fgetc(FILE* file);
+int   __real_ferror(FILE* file);
+
+FILE* __wrap_fopen(const char* path, const char* mode) {
+    FILE* file = __real_fopen(path, mode);
+
+    if (file && fault_path && !strcmp(path, fault_path))
+        fault_stream = file;
+
+    return file;
+}
+
+int __wrap_fgetc(FILE* file) {
+    if (file && file == fault_stream) {
+        if (fault_skip == 0) {
+            ++fault_hits;
+
+            fault_error = 1;
+            errno       = EIO;
+
+            return EOF;
+        }
+
+        --fault_skip;
+    }
+
+    return __real_fgetc(file);
+}
+
+int __wrap_ferror(FILE* file) {
+    if (fault_error) {
+        fault_error = 0;
+
+        return 1;
+    }
+
+    return __real_ferror(file);
+}
 
 static void check(int condition, const char* expression, int line) {
     if (condition)
@@ -31,7 +78,7 @@ static void make_root(void) {
     CHECK(mkdir(root, 0700) == 0);
 }
 
-static int write_file(const char* name, const char* text) {
+static int write_data(const char* name, const char* data, size_t size) {
     char path[240];
 
     snprintf(path, sizeof path, "%s/%s", root, name);
@@ -40,10 +87,15 @@ static int write_file(const char* name, const char* text) {
     if (!file)
         return -1;
 
-    fputs(text, file);
+    const int written = fwrite(data, 1, size, file) == size;
+
     fclose(file);
 
-    return 0;
+    return written ? 0 : -1;
+}
+
+static int write_file(const char* name, const char* text) {
+    return write_data(name, text, strlen(text));
 }
 
 static int load(struct unit* units, int capacity, int* count) {
@@ -306,6 +358,98 @@ static void test_name_validation_on_load(void) {
     test_name_rejected_on_load("...yaml");
 }
 
+static void reset_fault(void) {
+    fault_path   = NULL;
+    fault_skip   = 0;
+    fault_stream = NULL;
+    fault_hits   = 0;
+    fault_error  = 0;
+}
+
+static void test_read_error_rejected(void) {
+    reset_fault();
+    CHECK(write_file("good.yaml", "exec: /bin/false\n") == 0);
+    CHECK(write_file("bad.yaml", "exec: /bin/true\nrestart: always\n") == 0);
+
+    char path[240];
+
+    snprintf(path, sizeof path, "%s/bad.yaml", root);
+
+    struct unit units[2];
+    struct unit untouched;
+
+    memset(&untouched, 0x5a, sizeof untouched);
+    memset(units, 0x5a, sizeof units);
+
+    fault_path = path;
+    fault_skip = (long) strlen("exec: /bin/true\n");
+
+    int count = 0;
+
+    CHECK(load(units, 2, &count) < 0);
+    CHECK(fault_hits == 1);
+    CHECK(count == 0 || count == 1);
+
+    if (count == 0) {
+        CHECK(!memcmp(&units[0], &untouched, sizeof untouched));
+        CHECK(!memcmp(&units[1], &untouched, sizeof untouched));
+    }
+    else {
+        CHECK(!strcmp(units[0].name, "good"));
+        CHECK(!strcmp(units[0].exec, "/bin/false"));
+        CHECK(!memcmp(&units[1], &untouched, sizeof untouched));
+    }
+
+    reset_fault();
+    remove_file("good.yaml");
+    remove_file("bad.yaml");
+}
+
+static void test_final_line_without_newline(void) {
+    struct unit units[1];
+
+    int count = 0;
+
+    CHECK(write_file("line.yaml", "exec: /bin/true\n") == 0);
+    CHECK(load(units, 1, &count) == 0);
+    CHECK(count == 1 && !strcmp(units[0].exec, "/bin/true"));
+
+    CHECK(write_file("line.yaml", "exec: /bin/true") == 0);
+
+    count = 0;
+
+    CHECK(load(units, 1, &count) == 0);
+    CHECK(count == 1 && !strcmp(units[0].exec, "/bin/true"));
+
+    remove_file("line.yaml");
+}
+
+static void test_empty_file_rejected(void) {
+    struct unit units[1];
+
+    int count = 1;
+
+    CHECK(write_file("empty.yaml", "") == 0);
+    CHECK(load(units, 1, &count) < 0);
+    CHECK(count == 0);
+
+    remove_file("empty.yaml");
+}
+
+static void test_nul_byte_rejected(void) {
+    static const char text[] = "exec: /bin/true\0\n";
+
+    struct unit units[1];
+
+    int count = 0;
+
+    CHECK(write_data("nul.yaml", text, sizeof text - 1) == 0);
+    CHECK(load(units, 1, &count) < 0);
+    CHECK(count == 0);
+
+    remove_file("nul.yaml");
+}
+
 static void test_missing_directory(void) {
     struct unit units[1];
 
@@ -354,6 +498,14 @@ int main(void) {
     test_name_charset();
     test_name_length();
     test_name_validation_on_load();
+
+    snprintf(command, sizeof command, "rm -rf %s/*", root);
+    (void) system(command);
+
+    test_read_error_rejected();
+    test_final_line_without_newline();
+    test_empty_file_rejected();
+    test_nul_byte_rejected();
 
     test_missing_directory();
     remove_root();
