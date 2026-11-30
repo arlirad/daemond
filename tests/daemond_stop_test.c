@@ -25,7 +25,10 @@ enum {
     REPLY_TIMEOUT_MS     = 10000,
     DAEMON_TIMEOUT_MS    = 10000,
     POLL_INTERVAL_MS     = 20,
-    STOP_GRACE_MARGIN_MS = 1500
+    STOP_GRACE_MARGIN_MS = 1500,
+    SLOW_CLIENT_BOUND_MS = 2000,
+    SLOW_DEADLINE_MIN_MS = 4000,
+    SLOW_DEADLINE_MAX_MS = 8000
 };
 
 static int failures;
@@ -190,6 +193,44 @@ static int read_reply(int fd, char* buffer, size_t size) {
     }
 
     return used ? 0 : -1;
+}
+
+static int wait_for_close(int fd, long timeout_ms, long long* elapsed_ms) {
+    const long long started  = monotonic_ms();
+    const long long deadline = started + timeout_ms;
+
+    for (;;) {
+        const long long now = monotonic_ms();
+        if (now >= deadline)
+            return -1;
+
+        struct pollfd ready = {fd, POLLIN, 0};
+
+        const int result = poll(&ready, 1, (int) (deadline - now));
+
+        if (result < 0) {
+            if (errno == EINTR)
+                continue;
+
+            return -1;
+        }
+
+        if (result == 0)
+            return -1;
+
+        char byte;
+
+        const long received = recv(fd, &byte, 1, 0);
+
+        if (received == 0) {
+            *elapsed_ms = monotonic_ms() - started;
+
+            return 0;
+        }
+
+        if (received < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)
+            return -1;
+    }
 }
 
 static int request(const char* text, char* reply, size_t size, long long* elapsed_ms) {
@@ -610,6 +651,69 @@ static void run_list_cases(const char* self) {
     run_list_case(self, "max", max, LIST_UNITS_MAX);
 }
 
+static void run_slow_client_case(void) {
+    char      rc_path[PATH_MAX];
+    char      reply[REPLY_BYTES] = "";
+    long long elapsed            = 0;
+    int       daemon;
+    int       exited;
+    int       slow;
+    int       status = 0;
+
+    CHECK(prepare_empty_case("slow", rc_path, sizeof rc_path) == 0);
+
+    daemon = spawn_daemon(rc_path);
+
+    CHECK(daemon > 0);
+
+    if (daemon <= 0) {
+        remove_case(rc_path);
+
+        return;
+    }
+
+    slow = connect_control(START_TIMEOUT_MS);
+
+    CHECK(slow >= 0);
+
+    if (slow >= 0) {
+        CHECK(send_all_flags(slow, "S", 1, MSG_NOSIGNAL) == 0);
+
+        CHECK(request("STATUS\n", reply, sizeof reply, &elapsed) == 0);
+        CHECK(!strcmp(reply, "OK services=0\n"));
+        CHECK(elapsed < SLOW_CLIENT_BOUND_MS);
+
+        CHECK(wait_for_close(slow, SLOW_DEADLINE_MAX_MS, &elapsed) == 0);
+        CHECK(elapsed >= SLOW_DEADLINE_MIN_MS);
+        CHECK(elapsed < SLOW_DEADLINE_MAX_MS);
+
+        close(slow);
+    }
+
+    reply[0] = '\0';
+
+    CHECK(request("STOP\n", reply, sizeof reply, &elapsed) == 0);
+    CHECK(!strcmp(reply, "OK stopped\n"));
+
+    exited = wait_for_child(daemon, DAEMON_TIMEOUT_MS, &status);
+
+    CHECK(exited);
+
+    if (!exited) {
+        kill(daemon, SIGKILL);
+        (void) wait_for_child(daemon, 1000, &status);
+    }
+    else {
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
+
+    fprintf(stderr, "daemond_stop_test: slow client case done\n");
+
+    remove_case(rc_path);
+    unlink(DAEMON_SOCKET_PATH);
+    unlink(DAEMON_SOCKET_FALLBACK);
+}
+
 static void run_protocol_case(void) {
     char      rc_path[PATH_MAX];
     char      reply[REPLY_BYTES] = "";
@@ -944,6 +1048,7 @@ int main(int argc, char** argv) {
     }
 
     run_protocol_case();
+    run_slow_client_case();
     run_list_cases(self);
     run_live_socket_case();
     run_stale_socket_case();

@@ -22,7 +22,8 @@ enum {
     SERVICE_MAX                = 32,
     SERVICE_STOP_GRACE_MS      = 2000,
     SERVICE_STOP_KILL_MS       = 1000,
-    CONTROL_REQUEST_TIMEOUT_MS = 5000
+    CONTROL_REQUEST_TIMEOUT_MS = 5000,
+    CONTROL_CLIENT_MAX         = 16
 };
 
 struct service {
@@ -41,6 +42,13 @@ enum command_kind {
 
 struct command {
     int kind;
+};
+
+struct control_client {
+    int       fd;
+    size_t    length;
+    long long deadline;
+    char      request[DAEMON_PROTOCOL_MAX];
 };
 
 static volatile sig_atomic_t shutdown_pending;
@@ -419,89 +427,78 @@ static long long monotonic_ms(void) {
 }
 
 enum request_status {
+    REQUEST_PENDING,
     REQUEST_CLOSED,
     REQUEST_COMPLETE,
     REQUEST_MALFORMED,
-    REQUEST_TIMED_OUT,
     REQUEST_FAILED
 };
 
-static enum request_status receive_request(int client, char* request, size_t capacity,
-                                           size_t* used) {
-    const long long deadline = monotonic_ms() + CONTROL_REQUEST_TIMEOUT_MS;
+static void control_client_close(struct control_client* client) {
+    if (client->fd >= 0)
+        close(client->fd);
 
-    size_t length = 0;
+    client->fd     = -1;
+    client->length = 0;
+}
 
-    if (deadline < 0)
-        return REQUEST_FAILED;
+static struct control_client* control_client_adopt(struct control_client* clients, int fd,
+                                                   long long now) {
+    for (int i = 0; i < CONTROL_CLIENT_MAX; ++i) {
+        if (clients[i].fd >= 0)
+            continue;
 
+        const int flags = fcntl(fd, F_GETFL);
+
+        if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 || flags < 0 ||
+            fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0)
+            return NULL;
+
+        clients[i].fd       = fd;
+        clients[i].length   = 0;
+        clients[i].deadline = now + CONTROL_REQUEST_TIMEOUT_MS;
+
+        return &clients[i];
+    }
+
+    errno = EMFILE;
+
+    return NULL;
+}
+
+static enum request_status receive_request(struct control_client* client) {
     for (;;) {
-        struct pollfd ready = {client, POLLIN, 0};
+        const size_t room = sizeof client->request - 1 - client->length;
 
-        long long now = monotonic_ms();
+        ssize_t received;
 
-        int result;
+        if (!room)
+            return REQUEST_MALFORMED;
 
-        if (now < 0 || now >= deadline)
-            return REQUEST_TIMED_OUT;
-
-        result = poll(&ready, 1, (int) (deadline - now));
-        if (result < 0) {
-            if (errno == EINTR) {
-                if (shutdown_pending)
-                    return REQUEST_TIMED_OUT;
-
+        received = recv(client->fd, client->request + client->length, room, 0);
+        if (received < 0) {
+            if (errno == EINTR)
                 continue;
-            }
+
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+                return REQUEST_PENDING;
 
             return REQUEST_FAILED;
         }
 
-        if (result == 0)
-            return REQUEST_TIMED_OUT;
+        if (received == 0)
+            return client->length ? REQUEST_COMPLETE : REQUEST_CLOSED;
 
-        if (ready.revents & POLLNVAL)
-            return REQUEST_FAILED;
-
-        if (!(ready.revents & (POLLIN | POLLHUP | POLLERR)))
-            continue;
-
-        {
-            const size_t room = capacity - 1 - length;
-
-            ssize_t received;
-
-            if (!room)
-                return REQUEST_MALFORMED;
-
-            received = recv(client, request + length, room, 0);
-            if (received < 0) {
-                if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
-                    continue;
-
-                return REQUEST_FAILED;
-            }
-
-            if (received == 0) {
-                if (!length)
-                    return REQUEST_CLOSED;
-
-                *used = length;
+        for (ssize_t i = 0; i < received; ++i) {
+            if (client->request[client->length + (size_t) i] == '\n' ||
+                client->request[client->length + (size_t) i] == '\0') {
+                client->length += (size_t) i + 1;
 
                 return REQUEST_COMPLETE;
             }
-
-            for (ssize_t i = 0; i < received; ++i) {
-                if (request[length + (size_t) i] == '\n' ||
-                    request[length + (size_t) i] == '\0') {
-                    *used = length + (size_t) i + 1;
-
-                    return REQUEST_COMPLETE;
-                }
-            }
-
-            length += (size_t) received;
         }
+
+        client->length += (size_t) received;
     }
 }
 
@@ -509,38 +506,11 @@ static enum request_status receive_request(int client, char* request, size_t cap
  * Handling them in the main loop keeps one process per supervisor: the old
  * helper fork inherited the daemond name and showed up as a second daemond in
  * `ps`. */
-static void handle_client(int client, struct service* services, int count) {
-    char request[DAEMON_PROTOCOL_MAX];
+static void handle_request(int client, char* request, size_t length,
+                           struct service* services, int count) {
     char reply[DAEMON_RESPONSE_MAX + 1];
 
     struct command command;
-
-    size_t length = 0;
-
-    const enum request_status status =
-        receive_request(client, request, sizeof request, &length);
-
-    if (status == REQUEST_CLOSED)
-        return;
-
-    if (status == REQUEST_TIMED_OUT) {
-        fprintf(stderr, "daemond: control request timed out\n");
-
-        return;
-    }
-
-    if (status == REQUEST_FAILED) {
-        fprintf(stderr, "daemond: control request failed: errno=%d\n", errno);
-
-        return;
-    }
-
-    if (status == REQUEST_MALFORMED) {
-        (void) write_all(client, "ERR malformed request\n",
-                         sizeof "ERR malformed request\n" - 1);
-
-        return;
-    }
 
     request[length] = '\0';
 
@@ -665,11 +635,53 @@ static void handle_client(int client, struct service* services, int count) {
         fprintf(stderr, "daemond: control reply failed: errno=%d\n", errno);
 }
 
+static void serve_control_client(struct control_client* client, struct service* services,
+                                 int count, long long now) {
+    const enum request_status status = receive_request(client);
+    if (status == REQUEST_PENDING) {
+        if (now >= client->deadline) {
+            fprintf(stderr, "daemond: control request timed out\n");
+
+            control_client_close(client);
+        }
+
+        return;
+    }
+
+    if (status == REQUEST_CLOSED) {
+        control_client_close(client);
+
+        return;
+    }
+
+    if (status == REQUEST_FAILED) {
+        fprintf(stderr, "daemond: control request failed: errno=%d\n", errno);
+
+        control_client_close(client);
+
+        return;
+    }
+
+    if (status == REQUEST_MALFORMED) {
+        (void) write_all(client->fd, "ERR malformed request\n",
+                         sizeof "ERR malformed request\n" - 1);
+
+        control_client_close(client);
+
+        return;
+    }
+
+    handle_request(client->fd, client->request, client->length, services, count);
+    control_client_close(client);
+}
+
 int astia_daemon_run(const char* unit_directory) {
     const char* directory = unit_directory ? unit_directory : "/etc/daemond";
 
     static struct unit    units[SERVICE_MAX];
     static struct service services[SERVICE_MAX];
+
+    struct control_client clients[CONTROL_CLIENT_MAX];
 
     int count = 0, failures = 0, control = -1;
 
@@ -712,6 +724,10 @@ int astia_daemon_run(const char* unit_directory) {
         }
     }
 
+    for (int i = 0; i < CONTROL_CLIENT_MAX; ++i) {
+        clients[i].fd = -1;
+    }
+
     for (;;) {
         int status, pid;
 
@@ -741,13 +757,51 @@ int astia_daemon_run(const char* unit_directory) {
             break;
         }
 
-        struct pollfd watch;
+        long long now = monotonic_ms();
+        if (now >= 0) {
+            for (int i = 0; i < CONTROL_CLIENT_MAX; ++i) {
+                if (clients[i].fd >= 0 && now >= clients[i].deadline) {
+                    fprintf(stderr, "daemond: control request timed out\n");
 
-        watch.fd      = control;
-        watch.events  = POLLIN;
-        watch.revents = 0;
+                    control_client_close(&clients[i]);
+                }
+            }
+        }
 
-        const int ready = poll(&watch, 1, 200);
+        struct pollfd watch[CONTROL_CLIENT_MAX + 1];
+
+        int watch_client[CONTROL_CLIENT_MAX + 1];
+        int watched = 0;
+
+        watch[watched].fd      = control;
+        watch[watched].events  = POLLIN;
+        watch[watched].revents = 0;
+
+        ++watched;
+
+        int timeout = 200;
+
+        for (int i = 0; i < CONTROL_CLIENT_MAX; ++i) {
+            if (clients[i].fd < 0)
+                continue;
+
+            watch[watched].fd      = clients[i].fd;
+            watch[watched].events  = POLLIN;
+            watch[watched].revents = 0;
+            watch_client[watched]  = i;
+
+            ++watched;
+
+            if (now >= 0) {
+                const long long remaining = clients[i].deadline - now;
+                const int       bounded   = remaining > 0 ? (int) remaining : 0;
+
+                if (bounded < timeout)
+                    timeout = bounded;
+            }
+        }
+
+        const int ready = poll(watch, (unsigned) watched, timeout);
         if (ready < 0) {
             if (errno == EINTR)
                 continue;
@@ -762,16 +816,27 @@ int astia_daemon_run(const char* unit_directory) {
         if (ready == 0)
             continue;
 
-        if (watch.revents & (POLLERR | POLLHUP)) {
+        for (int i = 1; i < watched; ++i) {
+            if (!watch[i].revents)
+                continue;
+
+            serve_control_client(&clients[watch_client[i]], services, count,
+                                 monotonic_ms());
+        }
+
+        if (shutdown_pending)
+            continue;
+
+        if (watch[0].revents & (POLLERR | POLLHUP)) {
             fprintf(stderr, "daemond: control socket error revents=0x%x\n",
-                    watch.revents);
+                    watch[0].revents);
 
             shutdown_pending = 1;
 
             continue;
         }
 
-        if (!(watch.revents & POLLIN))
+        if (!(watch[0].revents & POLLIN))
             continue;
 
         const int client = accept(control, 0, 0);
@@ -782,18 +847,21 @@ int astia_daemon_run(const char* unit_directory) {
             continue;
         }
 
-        /* A restart or start spawns services while this request is being
-         * handled; the new child must not inherit the control connection. */
-        if (fcntl(client, F_SETFD, FD_CLOEXEC) < 0) {
-            fprintf(stderr, "daemond: control client setup failed: errno=%d\n", errno);
+        struct control_client* slot =
+            control_client_adopt(clients, client, monotonic_ms());
+        if (!slot) {
+            fprintf(stderr, "daemond: control client rejected: errno=%d\n", errno);
 
             close(client);
 
             continue;
         }
 
-        handle_client(client, services, count);
-        close(client);
+        serve_control_client(slot, services, count, monotonic_ms());
+    }
+
+    for (int i = 0; i < CONTROL_CLIENT_MAX; ++i) {
+        control_client_close(&clients[i]);
     }
 
     close(control);
