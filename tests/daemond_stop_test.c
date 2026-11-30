@@ -330,6 +330,50 @@ static int prepare_empty_case(const char* tag, char* rc_path, size_t rc_size) {
     return mkdir(rc_path, 0700);
 }
 
+static int move_bound_socket(char* moved, size_t size) {
+    snprintf(moved, size, "%s.replaced.%d", DAEMON_SOCKET_PATH, (int) getpid());
+
+    unlink(moved);
+
+    return rename(DAEMON_SOCKET_PATH, moved);
+}
+
+static int create_file_with(const char* path, const char* contents) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0)
+        return -1;
+
+    const size_t length  = strlen(contents);
+    const int    written = write(fd, contents, length) == (long) length;
+    const int    closed  = close(fd) == 0;
+
+    return written && closed ? 0 : -1;
+}
+
+static int read_file_matches(const char* path, const char* contents) {
+    char buffer[64];
+
+    const size_t length = strlen(contents);
+
+    if (length + 1 > sizeof buffer)
+        return 0;
+
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return 0;
+
+    const long received = read(fd, buffer, sizeof buffer - 1);
+
+    close(fd);
+
+    if (received != (long) length)
+        return 0;
+
+    buffer[length] = '\0';
+
+    return !strcmp(buffer, contents);
+}
+
 static int prepare_case(const char* self, const char* mode, char* rc_path, size_t rc_size,
                         char* service_path, size_t service_size) {
     snprintf(rc_path, rc_size, "/tmp/astia-daemond-stop-%d-%s", (int) getpid(), mode);
@@ -1034,6 +1078,290 @@ static void run_regular_file_case(void) {
     unlink(DAEMON_SOCKET_FALLBACK);
 }
 
+static void run_replaced_file_case(void) {
+    char rc_path[PATH_MAX];
+    char moved[PATH_MAX];
+    char reply[REPLY_BYTES] = "";
+
+    struct stat before = {0};
+    struct stat after  = {0};
+
+    int daemon;
+    int exited;
+    int fd;
+    int status = 0;
+
+    CHECK(prepare_empty_case("replaced-file", rc_path, sizeof rc_path) == 0);
+
+    daemon = spawn_daemon(rc_path);
+
+    CHECK(daemon > 0);
+
+    if (daemon <= 0) {
+        remove_case(rc_path);
+
+        return;
+    }
+
+    fd = connect_control(START_TIMEOUT_MS);
+
+    CHECK(fd >= 0);
+
+    if (fd < 0) {
+        kill(daemon, SIGKILL);
+        (void) wait_for_child(daemon, DAEMON_TIMEOUT_MS, &status);
+        remove_case(rc_path);
+
+        return;
+    }
+
+    CHECK(move_bound_socket(moved, sizeof moved) == 0);
+    CHECK(create_file_with(DAEMON_SOCKET_PATH, "keep\n") == 0);
+    CHECK(lstat(DAEMON_SOCKET_PATH, &before) == 0);
+    CHECK(S_ISREG(before.st_mode));
+
+    CHECK(send_all(fd, "STOP\n") == 0);
+    CHECK(read_reply(fd, reply, sizeof reply) == 0);
+    CHECK(!strcmp(reply, "OK stopped\n"));
+
+    close(fd);
+
+    exited = wait_for_child(daemon, DAEMON_TIMEOUT_MS, &status);
+
+    CHECK(exited);
+
+    if (!exited) {
+        kill(daemon, SIGKILL);
+        (void) wait_for_child(daemon, 1000, &status);
+    }
+    else {
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
+
+    CHECK(lstat(DAEMON_SOCKET_PATH, &after) == 0);
+    CHECK(S_ISREG(after.st_mode));
+    CHECK(before.st_dev == after.st_dev && before.st_ino == after.st_ino);
+    CHECK(read_file_matches(DAEMON_SOCKET_PATH, "keep\n"));
+
+    fprintf(stderr, "daemond_stop_test: replaced file case done\n");
+
+    unlink(DAEMON_SOCKET_PATH);
+    unlink(moved);
+    remove_case(rc_path);
+    unlink(DAEMON_SOCKET_FALLBACK);
+}
+
+static void run_replaced_symlink_case(void) {
+    char rc_path[PATH_MAX];
+    char moved[PATH_MAX];
+    char target[PATH_MAX];
+    char resolved[PATH_MAX];
+    char reply[REPLY_BYTES] = "";
+
+    struct stat before = {0};
+    struct stat after  = {0};
+
+    ssize_t length = -1;
+
+    int daemon;
+    int exited;
+    int fd;
+    int status = 0;
+
+    snprintf(target, sizeof target, "/tmp/astia-daemond-outside-%d", (int) getpid());
+
+    unlink(target);
+
+    CHECK(prepare_empty_case("replaced-link", rc_path, sizeof rc_path) == 0);
+    CHECK(create_file_with(target, "outside\n") == 0);
+
+    daemon = spawn_daemon(rc_path);
+
+    CHECK(daemon > 0);
+
+    if (daemon <= 0) {
+        unlink(target);
+        remove_case(rc_path);
+
+        return;
+    }
+
+    fd = connect_control(START_TIMEOUT_MS);
+
+    CHECK(fd >= 0);
+
+    if (fd < 0) {
+        kill(daemon, SIGKILL);
+        (void) wait_for_child(daemon, DAEMON_TIMEOUT_MS, &status);
+        unlink(target);
+        remove_case(rc_path);
+
+        return;
+    }
+
+    CHECK(move_bound_socket(moved, sizeof moved) == 0);
+    CHECK(symlink(target, DAEMON_SOCKET_PATH) == 0);
+    CHECK(lstat(DAEMON_SOCKET_PATH, &before) == 0);
+    CHECK(S_ISLNK(before.st_mode));
+
+    CHECK(send_all(fd, "STOP\n") == 0);
+    CHECK(read_reply(fd, reply, sizeof reply) == 0);
+    CHECK(!strcmp(reply, "OK stopped\n"));
+
+    close(fd);
+
+    exited = wait_for_child(daemon, DAEMON_TIMEOUT_MS, &status);
+
+    CHECK(exited);
+
+    if (!exited) {
+        kill(daemon, SIGKILL);
+        (void) wait_for_child(daemon, 1000, &status);
+    }
+    else {
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
+
+    CHECK(lstat(DAEMON_SOCKET_PATH, &after) == 0);
+    CHECK(S_ISLNK(after.st_mode));
+    CHECK(before.st_dev == after.st_dev && before.st_ino == after.st_ino);
+
+    length = readlink(DAEMON_SOCKET_PATH, resolved, sizeof resolved - 1);
+
+    CHECK(length == (ssize_t) strlen(target));
+
+    if (length >= 0) {
+        resolved[length] = '\0';
+
+        CHECK(!strcmp(resolved, target));
+    }
+
+    CHECK(read_file_matches(target, "outside\n"));
+
+    fprintf(stderr, "daemond_stop_test: replaced symlink case done\n");
+
+    unlink(DAEMON_SOCKET_PATH);
+    unlink(target);
+    unlink(moved);
+    remove_case(rc_path);
+    unlink(DAEMON_SOCKET_FALLBACK);
+}
+
+static void run_clean_unlink_case(void) {
+    char rc_path[PATH_MAX];
+    char reply[REPLY_BYTES] = "";
+
+    struct stat status = {0};
+
+    int daemon;
+    int exited;
+    int fd;
+    int wait_status = 0;
+
+    CHECK(prepare_empty_case("clean", rc_path, sizeof rc_path) == 0);
+
+    daemon = spawn_daemon(rc_path);
+
+    CHECK(daemon > 0);
+
+    if (daemon <= 0) {
+        remove_case(rc_path);
+
+        return;
+    }
+
+    fd = connect_control(START_TIMEOUT_MS);
+
+    CHECK(fd >= 0);
+
+    if (fd >= 0) {
+        CHECK(send_all(fd, "STOP\n") == 0);
+        CHECK(read_reply(fd, reply, sizeof reply) == 0);
+        CHECK(!strcmp(reply, "OK stopped\n"));
+
+        close(fd);
+    }
+
+    exited = wait_for_child(daemon, DAEMON_TIMEOUT_MS, &wait_status);
+
+    CHECK(exited);
+
+    if (!exited) {
+        kill(daemon, SIGKILL);
+        (void) wait_for_child(daemon, 1000, &wait_status);
+    }
+    else {
+        CHECK(WIFEXITED(wait_status) && WEXITSTATUS(wait_status) == 0);
+    }
+
+    errno = 0;
+
+    CHECK(lstat(DAEMON_SOCKET_PATH, &status) < 0 && errno == ENOENT);
+
+    fprintf(stderr, "daemond_stop_test: clean unlink case done\n");
+
+    remove_case(rc_path);
+    unlink(DAEMON_SOCKET_FALLBACK);
+}
+
+static void run_foreign_symlink_case(void) {
+    char rc_path[PATH_MAX];
+    char target[PATH_MAX];
+
+    struct stat before = {0};
+    struct stat after  = {0};
+
+    int daemon;
+    int exited;
+    int wait_status = 0;
+
+    snprintf(target, sizeof target, "/tmp/astia-daemond-foreign-%d", (int) getpid());
+
+    unlink(target);
+
+    CHECK(prepare_empty_case("foreign-link", rc_path, sizeof rc_path) == 0);
+    CHECK(create_file_with(target, "outside\n") == 0);
+    CHECK(symlink(target, DAEMON_SOCKET_PATH) == 0);
+    CHECK(lstat(DAEMON_SOCKET_PATH, &before) == 0);
+    CHECK(S_ISLNK(before.st_mode));
+
+    daemon = spawn_daemon(rc_path);
+
+    CHECK(daemon > 0);
+
+    if (daemon <= 0) {
+        unlink(DAEMON_SOCKET_PATH);
+        unlink(target);
+        remove_case(rc_path);
+
+        return;
+    }
+
+    exited = wait_for_child(daemon, DAEMON_TIMEOUT_MS, &wait_status);
+
+    CHECK(exited);
+
+    if (!exited) {
+        kill(daemon, SIGKILL);
+        (void) wait_for_child(daemon, 1000, &wait_status);
+    }
+    else {
+        CHECK(WIFEXITED(wait_status) && WEXITSTATUS(wait_status) != 0);
+    }
+
+    CHECK(lstat(DAEMON_SOCKET_PATH, &after) == 0);
+    CHECK(S_ISLNK(after.st_mode));
+    CHECK(before.st_dev == after.st_dev && before.st_ino == after.st_ino);
+    CHECK(read_file_matches(target, "outside\n"));
+
+    fprintf(stderr, "daemond_stop_test: foreign symlink case done\n");
+
+    unlink(DAEMON_SOCKET_PATH);
+    unlink(target);
+    remove_case(rc_path);
+    unlink(DAEMON_SOCKET_FALLBACK);
+}
+
 int main(int argc, char** argv) {
     char self[PATH_MAX];
     int  mode = service_main(argc, argv);
@@ -1053,6 +1381,10 @@ int main(int argc, char** argv) {
     run_live_socket_case();
     run_stale_socket_case();
     run_regular_file_case();
+    run_replaced_file_case();
+    run_replaced_symlink_case();
+    run_clean_unlink_case();
+    run_foreign_symlink_case();
     run_case(self, "graceful");
     run_case(self, "ignore");
     run_case(self, "restart");

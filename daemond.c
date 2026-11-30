@@ -9,8 +9,10 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -53,7 +55,15 @@ struct control_client {
 
 static volatile sig_atomic_t shutdown_pending;
 
-static const char* bound_control_path;
+struct file_identity {
+    dev_t device;
+    ino_t inode;
+};
+
+static struct {
+    const char*          path;
+    struct file_identity identity;
+} bound_control_socket;
 
 static void terminate_signal(int signal_number) {
     (void) signal_number;
@@ -233,9 +243,94 @@ static int stop_all_services(struct service* services, int count, int restart) {
     return 0;
 }
 
-/* A path is safe to bind only when it is absent or holds a socket that no
- * process is listening on.  Probe first so a live listener is never touched,
- * then remove only a stale socket; never remove a non-socket. */
+/* Capture the identity of the entry that names the socket we just bound.
+ * readdir is deliberate: stat()ing a bound AF_UNIX path opens and closes the
+ * endpoint, and on Astia that close unregisters the pathname.  The directory
+ * entry's d_ino and the containing directory's st_dev are the values lstat()
+ * would report, without touching the socket. */
+static int capture_file_identity(const char* path, struct file_identity* identity) {
+    char directory[PATH_MAX];
+
+    const char* name = strrchr(path, '/');
+
+    if (!name || !name[1]) {
+        errno = EINVAL;
+
+        return -1;
+    }
+
+    size_t length = (size_t) (name - path);
+    if (!length)
+        length = 1;
+
+    if (length >= sizeof directory) {
+        errno = ENAMETOOLONG;
+
+        return -1;
+    }
+
+    memcpy(directory, path, length);
+
+    directory[length] = '\0';
+
+    ++name;
+
+    struct stat status;
+
+    if (lstat(directory, &status) < 0)
+        return -1;
+
+    DIR* handle = opendir(directory);
+    if (!handle)
+        return -1;
+
+    ino_t inode = 0;
+
+    int found = 0;
+
+    for (;;) {
+        errno = 0;
+
+        struct dirent* entry = readdir(handle);
+
+        if (!entry)
+            break;
+
+        if (strcmp(entry->d_name, name))
+            continue;
+
+        inode = (ino_t) entry->d_ino;
+        found = 1;
+
+        break;
+    }
+
+    const int read_error = errno;
+
+    closedir(handle);
+
+    if (!found) {
+        errno = read_error ? read_error : ENOENT;
+
+        return -1;
+    }
+
+    identity->device = status.st_dev;
+    identity->inode  = inode;
+
+    return 0;
+}
+
+static int file_identity_matches(const struct file_identity* identity,
+                                 const struct stat*          status) {
+    return status->st_dev == identity->device && status->st_ino == identity->inode;
+}
+
+/* A path is safe to bind only when it is absent or holds a stale socket that
+ * belongs to this user.  Probe first so a live listener is never touched, then
+ * remove only such a socket; never remove a non-socket or another user's node.
+ * The lstat/unlink pair is not atomic on Linux, so another process of the same
+ * user could still swap the entry between the two calls. */
 static int claim_control_path(const char* path) {
     struct sockaddr_un address;
 
@@ -298,6 +393,12 @@ static int claim_control_path(const char* path) {
         return -1;
     }
 
+    if (status.st_uid != geteuid()) {
+        errno = EPERM;
+
+        return -1;
+    }
+
     if (saved != ECONNREFUSED) {
         errno = EADDRINUSE;
 
@@ -310,9 +411,35 @@ static int claim_control_path(const char* path) {
     return 0;
 }
 
+/* Remove only the socket this process bound.  A replacement regular file or
+ * symlink at the path is left alone.  Linux offers no unlink-if-inode, so a
+ * replacement between lstat and unlink still races; that window is narrow and
+ * unavoidable without filesystem support, and untrusted users cannot rename
+ * our socket out of a sticky directory anyway. */
 static void remove_control_socket(void) {
-    if (bound_control_path)
-        unlink(bound_control_path);
+    if (!bound_control_socket.path)
+        return;
+
+    struct stat status;
+
+    if (lstat(bound_control_socket.path, &status) < 0) {
+        if (errno != ENOENT)
+            fprintf(stderr, "daemond: cannot inspect control socket %s: errno=%d\n",
+                    bound_control_socket.path, errno);
+
+        return;
+    }
+
+    if (!file_identity_matches(&bound_control_socket.identity, &status)) {
+        fprintf(stderr, "daemond: control socket %s was replaced; leaving it alone\n",
+                bound_control_socket.path);
+
+        return;
+    }
+
+    if (unlink(bound_control_socket.path) < 0 && errno != ENOENT)
+        fprintf(stderr, "daemond: cannot remove control socket %s: errno=%d\n",
+                bound_control_socket.path, errno);
 }
 
 static int open_control(void) {
@@ -328,12 +455,17 @@ static int open_control(void) {
                         paths[i]);
             else if (saved == ENOTSOCK)
                 fprintf(stderr, "daemond: refusing to replace non-socket %s\n", paths[i]);
+            else if (saved == EPERM)
+                fprintf(stderr,
+                        "daemond: refusing to replace control socket %s owned by "
+                        "another user\n",
+                        paths[i]);
             else
                 error = saved;
 
             errno = saved;
 
-            if (saved == EADDRINUSE || saved == ENOTSOCK)
+            if (saved == EADDRINUSE || saved == ENOTSOCK || saved == EPERM)
                 return -1;
 
             continue;
@@ -371,13 +503,26 @@ static int open_control(void) {
         if (bind(fd, (struct sockaddr*) &address, (unsigned) (2 + strlen(paths[i]))) ==
                 0 &&
             listen(fd, 4) == 0) {
-            if (chmod(paths[i], 0600) == 0) {
-                bound_control_path = paths[i];
+            struct file_identity identity;
 
-                return fd;
+            if (capture_file_identity(paths[i], &identity) < 0) {
+                error = errno;
+
+                close(fd);
+                continue;
             }
 
+            bound_control_socket.path     = paths[i];
+            bound_control_socket.identity = identity;
+
+            if (chmod(paths[i], 0600) == 0)
+                return fd;
+
             error = errno;
+
+            remove_control_socket();
+
+            bound_control_socket.path = NULL;
         }
         else {
             error = errno;
