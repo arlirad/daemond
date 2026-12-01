@@ -39,11 +39,14 @@ enum command_kind {
     CMD_STOP,
     CMD_RESTART,
     CMD_VALIDATE,
-    CMD_LIST
+    CMD_LIST,
+    CMD_ENABLE,
+    CMD_DISABLE
 };
 
 struct command {
-    int kind;
+    int  kind;
+    char name[UNIT_NAME_MAX];
 };
 
 struct control_client {
@@ -72,7 +75,7 @@ static void terminate_signal(int signal_number) {
 }
 
 static int start_service(struct service* service) {
-    if (service->pid >= 0)
+    if (service->pid >= 0 || service->unit.disabled)
         return 0;
 
     struct unit* unit = &service->unit;
@@ -141,6 +144,159 @@ static void report(const char* what, const struct service* service, int error) {
         fprintf(stderr, "daemond: %s: %s\n", what, name);
 }
 
+static struct service* find_service(struct service* services, int count, const char* name) {
+    for (int i = 0; i < count; ++i) {
+        if (!strcmp(services[i].unit.name, name))
+            return &services[i];
+    }
+
+    return NULL;
+}
+
+static int unit_file_path(char* path, size_t capacity, const char* directory,
+                          int disabled, const char* name) {
+    const int written =
+        snprintf(path, capacity, "%s%s/%s.yaml", directory,
+                 disabled ? "/disabled" : "", name);
+
+    return written >= 0 && (size_t) written < capacity ? 0 : -1;
+}
+
+/* Persist an enable or disable by moving the unit between the primary and
+ * disabled directories.  A rename within the same configuration tree is
+ * atomic, and refusing an existing destination keeps a stale duplicate from
+ * being silently overwritten. */
+static int move_unit_file(const char* directory, const char* name, int disabled) {
+    char disabled_directory[UNIT_PATH_MAX];
+    char source[UNIT_PATH_MAX];
+    char target[UNIT_PATH_MAX];
+
+    if (disabled) {
+        if (snprintf(disabled_directory, sizeof disabled_directory, "%s/disabled",
+                     directory) >= (int) sizeof disabled_directory) {
+            errno = ENAMETOOLONG;
+
+            return -1;
+        }
+
+        if (mkdir(disabled_directory, 0755) < 0 && errno != EEXIST)
+            return -1;
+    }
+
+    if (unit_file_path(source, sizeof source, directory, !disabled, name) < 0 ||
+        unit_file_path(target, sizeof target, directory, disabled, name) < 0) {
+        errno = ENAMETOOLONG;
+
+        return -1;
+    }
+
+    struct stat status;
+
+    if (lstat(target, &status) == 0) {
+        errno = EEXIST;
+
+        return -1;
+    }
+
+    if (errno != ENOENT)
+        return -1;
+
+    return rename(source, target);
+}
+
+/* Stop one service and reap it, promoting to SIGKILL on the same deadline as
+ * the global stop path. */
+static int stop_service(struct service* service) {
+    if (service->pid < 0)
+        return 0;
+
+    struct stop_process target;
+
+    target.pid       = service->pid;
+    target.pgid      = service->pgid;
+    target.status    = 0;
+    target.exited    = 0;
+    target.escalated = 0;
+
+    service->enabled       = 0;
+    service->start_on_exit = 0;
+
+    const int result =
+        stop_processes(&target, 1, SERVICE_STOP_GRACE_MS, SERVICE_STOP_KILL_MS);
+
+    if (!target.exited) {
+        service->last_error = result < 0 ? errno : ETIMEDOUT;
+
+        report("cannot stop service", service, service->last_error);
+
+        return -1;
+    }
+
+    fprintf(stderr, "daemond: reaped service pid=%d status=%d\n", service->pid,
+            target.status);
+
+    if (target.escalated)
+        fprintf(stderr, "daemond: service pid=%d ignored SIGTERM; sent SIGKILL\n",
+                service->pid);
+
+    service->pid  = service->pgid = -1;
+    service->start_on_exit        = 0;
+
+    return result < 0 ? -1 : 0;
+}
+
+static int enable_service(struct service* services, int count, const char* name,
+                          const char* directory) {
+    struct service* service = find_service(services, count, name);
+
+    if (!service) {
+        errno = ENOENT;
+
+        return -1;
+    }
+
+    if (service->unit.disabled) {
+        if (move_unit_file(directory, name, 0) < 0)
+            return -1;
+
+        service->unit.disabled = 0;
+    }
+
+    service->enabled  = 1;
+    service->restarts = 0;
+
+    if (service->pid < 0 && start_service(service) < 0) {
+        report("cannot start service", service, service->last_error);
+
+        return -1;
+    }
+
+    return 0;
+}
+
+static int disable_service(struct service* services, int count, const char* name,
+                           const char* directory) {
+    struct service* service = find_service(services, count, name);
+
+    if (!service) {
+        errno = ENOENT;
+
+        return -1;
+    }
+
+    if (!service->unit.disabled) {
+        if (move_unit_file(directory, name, 1) < 0)
+            return -1;
+
+        service->unit.disabled = 1;
+    }
+
+    service->enabled       = 0;
+    service->start_on_exit = 0;
+
+    return stop_service(service);
+}
+
 static void reap_child(struct service* services, int count, int pid, int status) {
     for (int i = 0; i < count; ++i) {
         if (services[i].pid != pid)
@@ -150,7 +306,7 @@ static void reap_child(struct service* services, int count, int pid, int status)
 
         services[i].pid = services[i].pgid = -1;
 
-        if (services[i].enabled &&
+        if (services[i].enabled && !services[i].unit.disabled &&
             (services[i].start_on_exit ||
              (services[i].unit.restart &&
               (!services[i].unit.failure_only || !WIFEXITED(status) ||
@@ -189,7 +345,7 @@ static int stop_all_services(struct service* services, int count, int restart) {
         targets[i].exited    = 0;
         targets[i].escalated = 0;
 
-        services[i].enabled       = restart;
+        services[i].enabled       = restart && !services[i].unit.disabled;
         services[i].start_on_exit = 0;
     }
 
@@ -227,7 +383,8 @@ static int stop_all_services(struct service* services, int count, int restart) {
 
     if (restart) {
         for (int i = 0; i < count; ++i) {
-            if (services[i].pid >= 0 || !targets[i].exited)
+            if (services[i].unit.disabled || services[i].pid >= 0 ||
+                !targets[i].exited)
                 continue;
 
             if (start_service(&services[i]) < 0) {
@@ -652,7 +809,8 @@ static enum request_status receive_request(struct control_client* client) {
  * helper fork inherited the daemond name and showed up as a second daemond in
  * `ps`. */
 static void handle_request(int client, char* request, size_t length,
-                           struct service* services, int count) {
+                           struct service* services, int count,
+                           const char* unit_directory) {
     char reply[DAEMON_RESPONSE_MAX + 1];
 
     struct command command;
@@ -662,7 +820,8 @@ static void handle_request(int client, char* request, size_t length,
     if (length && request[length - 1] == '\n')
         request[--length] = '\0';
 
-    command.kind = -1;
+    command.kind   = -1;
+    command.name[0] = '\0';
 
     if (!strcmp(request, "STATUS"))
         command.kind = CMD_STATUS;
@@ -676,6 +835,24 @@ static void handle_request(int client, char* request, size_t length,
         command.kind = CMD_VALIDATE;
     else if (!strcmp(request, "CONFIG LIST"))
         command.kind = CMD_LIST;
+    else if (!strncmp(request, "ENABLE ", 7)) {
+        const char* name = request + 7;
+
+        if (unit_name_valid(name, strlen(name))) {
+            command.kind = CMD_ENABLE;
+
+            strcpy(command.name, name);
+        }
+    }
+    else if (!strncmp(request, "DISABLE ", 8)) {
+        const char* name = request + 8;
+
+        if (unit_name_valid(name, strlen(name))) {
+            command.kind = CMD_DISABLE;
+
+            strcpy(command.name, name);
+        }
+    }
 
     reply[0] = '\0';
 
@@ -694,9 +871,14 @@ static void handle_request(int client, char* request, size_t length,
         for (int i = 0; i < count; ++i) {
             char status_line[128];
 
+            const char* state =
+                services[i].unit.disabled
+                    ? "disabled"
+                    : (services[i].pid >= 0 && services[i].enabled ? "running"
+                                                                  : "stopped");
+
             snprintf(status_line, sizeof status_line,
-                     " state=%s restart=%d pid=%d pgid=%d error=%d\n",
-                     services[i].pid >= 0 && services[i].enabled ? "running" : "stopped",
+                     " state=%s restart=%d pid=%d pgid=%d error=%d\n", state,
                      services[i].restarts, services[i].pid, services[i].pgid,
                      services[i].last_error);
 
@@ -738,9 +920,9 @@ static void handle_request(int client, char* request, size_t length,
     else if (command.kind == CMD_STOP || command.kind == CMD_RESTART) {
         const int restart = command.kind == CMD_RESTART;
 
-        /* With no configured services there is no child to wait for; STOP
-         * is the explicit shutdown request for a resident idle supervisor. */
-        if (command.kind == CMD_STOP && count == 0)
+        /* STOP is the explicit shutdown request, including for a resident
+         * supervisor whose only units are disabled. */
+        if (command.kind == CMD_STOP)
             shutdown_pending = 1;
 
         if (stop_all_services(services, count, restart) < 0) {
@@ -756,6 +938,9 @@ static void handle_request(int client, char* request, size_t length,
         int ok = 1;
 
         for (int i = 0; i < count; ++i) {
+            if (services[i].unit.disabled)
+                continue;
+
             services[i].enabled       = 1;
             services[i].start_on_exit = services[i].pid >= 0;
 
@@ -767,6 +952,29 @@ static void handle_request(int client, char* request, size_t length,
         }
 
         strcpy(reply, ok ? "OK started\n" : "ERR start failed\n");
+    }
+    else if (command.kind == CMD_ENABLE || command.kind == CMD_DISABLE) {
+        const int enable = command.kind == CMD_ENABLE;
+
+        if (!find_service(services, count, command.name)) {
+            strcpy(reply, "ERR unknown unit\n");
+        }
+        else {
+            const int result = enable ? enable_service(services, count, command.name,
+                                                       unit_directory)
+                                      : disable_service(services, count, command.name,
+                                                        unit_directory);
+
+            if (result == 0) {
+                strcpy(reply, enable ? "OK enabled\n" : "OK disabled\n");
+            }
+            else {
+                fprintf(stderr, "daemond: cannot %s service: %s: errno=%d\n",
+                        enable ? "enable" : "disable", command.name, errno);
+
+                strcpy(reply, enable ? "ERR enable failed\n" : "ERR disable failed\n");
+            }
+        }
     }
     else {
         strcpy(reply, "ERR malformed request\n");
@@ -781,7 +989,8 @@ static void handle_request(int client, char* request, size_t length,
 }
 
 static void serve_control_client(struct control_client* client, struct service* services,
-                                 int count, long long now) {
+                                 int count, long long now,
+                                 const char* unit_directory) {
     const enum request_status status = receive_request(client);
     if (status == REQUEST_PENDING) {
         if (now >= client->deadline) {
@@ -816,7 +1025,8 @@ static void serve_control_client(struct control_client* client, struct service* 
         return;
     }
 
-    handle_request(client->fd, client->request, client->length, services, count);
+    handle_request(client->fd, client->request, client->length, services, count,
+                   unit_directory);
     control_client_close(client);
 }
 
@@ -839,7 +1049,7 @@ int astia_daemon_run(const char* unit_directory) {
         services[i].unit          = units[i];
         services[i].pid           = -1;
         services[i].pgid          = -1;
-        services[i].enabled       = 1;
+        services[i].enabled       = !units[i].disabled;
         services[i].start_on_exit = 0;
         services[i].last_error    = 0;
         services[i].restarts      = 0;
@@ -847,8 +1057,17 @@ int astia_daemon_run(const char* unit_directory) {
         unit_rebind(&services[i].unit);
     }
 
+    int active = 0;
+
+    for (int i = 0; i < count; ++i) {
+        if (!services[i].unit.disabled)
+            ++active;
+    }
+
     if (!count)
         fprintf(stderr, "daemond: no services configured; idling\n");
+    else if (!active)
+        fprintf(stderr, "daemond: no enabled services; idling\n");
 
     control = open_control();
     if (control < 0) {
@@ -880,11 +1099,14 @@ int astia_daemon_run(const char* unit_directory) {
             reap_child(services, count, pid, status);
         }
 
-        int running = 0;
+        int running = 0, active = 0;
 
         for (int i = 0; i < count; ++i) {
             if (services[i].pid >= 0)
                 ++running;
+
+            if (!services[i].unit.disabled)
+                ++active;
         }
 
         if (shutdown_pending) {
@@ -896,9 +1118,10 @@ int astia_daemon_run(const char* unit_directory) {
 
             break;
         }
-        else if (count > 0 && running == 0) {
-            /* Every configured service has exited and none was restarted.
-             * A configuration with no services stays resident instead. */
+        else if (active > 0 && running == 0) {
+            /* Every enabled service has exited and none was restarted.  A
+             * configuration with no enabled services stays resident so
+             * `daemonctl enable` can start one later. */
             break;
         }
 
@@ -966,7 +1189,7 @@ int astia_daemon_run(const char* unit_directory) {
                 continue;
 
             serve_control_client(&clients[watch_client[i]], services, count,
-                                 monotonic_ms());
+                                 monotonic_ms(), directory);
         }
 
         if (shutdown_pending)
@@ -1002,7 +1225,7 @@ int astia_daemon_run(const char* unit_directory) {
             continue;
         }
 
-        serve_control_client(slot, services, count, monotonic_ms());
+        serve_control_client(slot, services, count, monotonic_ms(), directory);
     }
 
     for (int i = 0; i < CONTROL_CLIENT_MAX; ++i) {

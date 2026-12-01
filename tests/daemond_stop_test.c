@@ -1362,6 +1362,129 @@ static void run_foreign_symlink_case(void) {
     unlink(DAEMON_SOCKET_FALLBACK);
 }
 
+static void run_disabled_case(const char* self) {
+    char rc_path[128];
+    char disabled_directory[160];
+    char enabled_unit[160];
+    char disabled_unit[160];
+    char service_path[PATH_MAX];
+    char reply[REPLY_BYTES] = "";
+
+    long long elapsed = 0;
+    int       daemon;
+    int       exited;
+    int       service_pid;
+    int       status = 0;
+
+    snprintf(rc_path, sizeof rc_path, "/tmp/astia-daemond-disabled-%d", (int) getpid());
+    snprintf(service_path, sizeof service_path, "/tmp/astia-daemond-disabled-svc-%d",
+             (int) getpid());
+    snprintf(disabled_directory, sizeof disabled_directory, "%s/disabled", rc_path);
+    snprintf(enabled_unit, sizeof enabled_unit, "%s/svc.yaml", rc_path);
+    snprintf(disabled_unit, sizeof disabled_unit, "%s/disabled/svc.yaml", rc_path);
+
+    remove_case(rc_path);
+    unlink(service_path);
+    unlink(DAEMON_SOCKET_PATH);
+    unlink(DAEMON_SOCKET_FALLBACK);
+
+    CHECK(mkdir(rc_path, 0700) == 0);
+    CHECK(mkdir(disabled_directory, 0700) == 0);
+    CHECK(symlink(self, service_path) == 0);
+
+    FILE* file = fopen(disabled_unit, "w");
+
+    CHECK(file != NULL);
+
+    if (!file) {
+        remove_case(rc_path);
+        unlink(service_path);
+
+        return;
+    }
+
+    CHECK(fprintf(file, "exec: %s\nargs:\n  - graceful\n", service_path) > 0);
+    CHECK(fclose(file) == 0);
+
+    daemon = spawn_daemon(rc_path);
+
+    CHECK(daemon > 0);
+
+    if (daemon <= 0) {
+        unlink(disabled_unit);
+        rmdir(disabled_directory);
+        remove_case(rc_path);
+        unlink(service_path);
+
+        return;
+    }
+
+    int fd = connect_control(START_TIMEOUT_MS);
+
+    CHECK(fd >= 0);
+
+    if (fd >= 0) {
+        CHECK(send_all(fd, "STATUS\n") == 0);
+        CHECK(read_reply(fd, reply, sizeof reply) == 0);
+        CHECK(strstr(reply, "service=svc state=disabled") != NULL);
+
+        close(fd);
+    }
+
+    CHECK(request("CONFIG LIST\n", reply, sizeof reply, &elapsed) == 0);
+    CHECK(!strcmp(reply, "OK svc\n"));
+
+    CHECK(request("ENABLE missing\n", reply, sizeof reply, &elapsed) == 0);
+    CHECK(!strcmp(reply, "ERR unknown unit\n"));
+
+    CHECK(request("ENABLE bad/name\n", reply, sizeof reply, &elapsed) == 0);
+    CHECK(!strcmp(reply, "ERR malformed request\n"));
+
+    CHECK(request("ENABLE svc\n", reply, sizeof reply, &elapsed) == 0);
+    CHECK(!strcmp(reply, "OK enabled\n"));
+    CHECK(access(enabled_unit, F_OK) == 0);
+    CHECK(access(disabled_unit, F_OK) < 0 && errno == ENOENT);
+
+    service_pid = wait_for_service(0);
+
+    CHECK(service_pid > 0);
+
+    CHECK(request("DISABLE svc\n", reply, sizeof reply, &elapsed) == 0);
+    CHECK(!strcmp(reply, "OK disabled\n"));
+    CHECK(access(disabled_unit, F_OK) == 0);
+    CHECK(access(enabled_unit, F_OK) < 0 && errno == ENOENT);
+
+    if (service_pid > 0)
+        CHECK(kill(service_pid, 0) < 0 && errno == ESRCH);
+
+    CHECK(request("DISABLE svc\n", reply, sizeof reply, &elapsed) == 0);
+    CHECK(!strcmp(reply, "OK disabled\n"));
+
+    CHECK(request("STOP\n", reply, sizeof reply, &elapsed) == 0);
+    CHECK(!strcmp(reply, "OK stopped\n"));
+
+    exited = wait_for_child(daemon, DAEMON_TIMEOUT_MS, &status);
+
+    CHECK(exited);
+
+    if (!exited) {
+        kill(daemon, SIGKILL);
+        (void) wait_for_child(daemon, 1000, &status);
+    }
+    else {
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
+
+    fprintf(stderr, "daemond_stop_test: disabled case done\n");
+
+    unlink(disabled_unit);
+    rmdir(disabled_directory);
+    remove_case(rc_path);
+    unlink(service_path);
+    unlink(DAEMON_SOCKET_PATH);
+    unlink(DAEMON_SOCKET_FALLBACK);
+}
+
 int main(int argc, char** argv) {
     char self[PATH_MAX];
     int  mode = service_main(argc, argv);
@@ -1376,6 +1499,7 @@ int main(int argc, char** argv) {
     }
 
     run_protocol_case();
+    run_disabled_case(self);
     run_slow_client_case();
     run_list_cases(self);
     run_live_socket_case();

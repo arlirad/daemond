@@ -607,6 +607,51 @@ static void test_missing_directory(void) {
     CHECK(count == 0);
 }
 
+static void test_disabled_units(void) {
+    char disabled[240];
+
+    snprintf(disabled, sizeof disabled, "%s/disabled", root);
+
+    CHECK(mkdir(disabled, 0700) == 0);
+
+    CHECK(write_file("enabled.yaml", "exec: /bin/true\n") == 0);
+    CHECK(write_file("disabled/off.yaml", "exec: /bin/false\n") == 0);
+
+    struct unit units[4];
+
+    int count = 0;
+
+    CHECK(load(units, 4, &count) == 0);
+    CHECK(count == 2);
+    CHECK(count == 2 && !strcmp(units[0].name, "enabled"));
+    CHECK(count == 2 && units[0].disabled == 0);
+    CHECK(count == 2 && !strcmp(units[1].name, "off"));
+    CHECK(count == 2 && units[1].disabled == 1);
+    CHECK(count == 2 && !strcmp(units[1].exec, "/bin/false"));
+
+    remove_file("enabled.yaml");
+    remove_file("disabled/off.yaml");
+
+    CHECK(write_file("same.yaml", "exec: /bin/true\n") == 0);
+    CHECK(write_file("disabled/same.yaml", "exec: /bin/false\n") == 0);
+
+    count = 0;
+
+    CHECK(load(units, 4, &count) < 0);
+
+    remove_file("same.yaml");
+    remove_file("disabled/same.yaml");
+
+    CHECK(write_file("disabled/bad.yaml", "exec: relative\n") == 0);
+
+    count = 0;
+
+    CHECK(load(units, 4, &count) < 0);
+
+    remove_file("disabled/bad.yaml");
+    CHECK(rmdir(disabled) == 0);
+}
+
 int main(void) {
     make_root();
     test_parse();
@@ -661,6 +706,7 @@ int main(void) {
     test_empty_file_rejected();
     test_nul_byte_rejected();
 
+    test_disabled_units();
     test_missing_directory();
     remove_root();
 

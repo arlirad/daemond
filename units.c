@@ -632,15 +632,19 @@ static void report_unit_name(const char* filename) {
     fprintf(stderr, "daemond: unit name rejected: %s\n", shown);
 }
 
-int units_load(const char* directory, struct unit* units, int capacity, int* count) {
-    *count = 0;
-
+/* Append every *.yaml unit in `directory` to `units`.  The enabled directory
+ * reports its absence because that is the primary configuration location; a
+ * missing disabled directory is normal and silent. */
+static int units_scan(const char* directory, int disabled, int report_missing,
+                      struct unit* units, int capacity, int* count) {
     DIR* handle = opendir(directory);
 
     if (!handle) {
         if (errno == ENOENT) {
-            fprintf(stderr, "daemond: no unit directory %s; starting with no services\n",
-                    directory);
+            if (report_missing)
+                fprintf(stderr,
+                        "daemond: no unit directory %s; starting with no services\n",
+                        directory);
 
             return 0;
         }
@@ -730,6 +734,8 @@ int units_load(const char* directory, struct unit* units, int capacity, int* cou
             return -1;
         }
 
+        candidate.disabled = disabled;
+
         units[*count] = candidate;
 
         ++*count;
@@ -744,7 +750,41 @@ int units_load(const char* directory, struct unit* units, int capacity, int* cou
         return -1;
     }
 
+    return 0;
+}
+
+int units_load(const char* directory, struct unit* units, int capacity, int* count) {
+    *count = 0;
+
+    if (units_scan(directory, 0, 1, units, capacity, count) < 0)
+        return -1;
+
+    char disabled_directory[UNIT_PATH_MAX];
+
+    if (snprintf(disabled_directory, sizeof disabled_directory, "%s/disabled",
+                 directory) >= (int) sizeof disabled_directory) {
+        fprintf(stderr, "daemond: disabled unit directory path too long: %s\n",
+                directory);
+
+        return -1;
+    }
+
+    if (units_scan(disabled_directory, 1, 0, units, capacity, count) < 0)
+        return -1;
+
     qsort(units, (size_t) *count, sizeof *units, compare_units);
+
+    for (int i = 1; i < *count; ++i) {
+        if (strcmp(units[i - 1].name, units[i].name))
+            continue;
+
+        fprintf(stderr,
+                "daemond: duplicate unit name %s in the enabled and disabled "
+                "directories\n",
+                units[i].name);
+
+        return -1;
+    }
 
     for (int i = 0; i < *count; ++i) {
         unit_rebind(&units[i]);
