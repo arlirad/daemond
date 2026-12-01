@@ -33,6 +33,10 @@ struct unit {
     int restart;
     int failure_only;
     int max_restarts;
+
+    /* A unit installed under <directory>/disabled/ is loaded and listed but
+     * never started until the supervisor moves it back and enables it. */
+    int disabled;
 };
 
 /* A unit name is a filename component, so it is limited to letters, digits,
@@ -40,9 +44,11 @@ struct unit {
  * could separate a path or forge a protocol line is accepted. */
 int unit_name_valid(const char* name, size_t length);
 
-/* Load every *.yaml unit from `directory`, sorted by unit name.  A missing
- * directory is an empty configuration (count 0); a malformed unit or an
- * unsafe unit name is an error that leaves the daemon unable to start. */
+/* Load every *.yaml unit from `directory` and `<directory>/disabled`, sorted by
+ * unit name.  A missing directory is an empty configuration; a missing
+ * disabled subdirectory is normal.  A malformed unit, an unsafe unit name or
+ * the same name in both directories is an error that leaves the daemon unable
+ * to start. */
 int units_load(const char* directory, struct unit* units, int capacity, int* count);
 
 /* Rebuild argv/envp after the unit was copied or moved; the vectors point at

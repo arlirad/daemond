@@ -5,6 +5,14 @@ without `.yaml` is the unit name; there is no `name:` key. A missing directory
 or a directory with no units leaves the supervisor resident and idle so PID 1
 stays alive. The old `/etc/rc` line format is no longer read.
 
+Units may also be installed under `/etc/daemond/disabled/`. A package can ship
+a unit there so it is available without being started: the supervisor loads it,
+lists it in `daemonctl status` with `state=disabled`, and leaves it stopped
+until the user runs `daemonctl enable NAME`. Disabling a running unit stops it
+and moves its file back to `/etc/daemond/disabled/`, so the choice survives a
+reboot. The two directories must not contain the same unit name; a duplicate
+rejects the whole configuration instead of picking one silently.
+
 ```yaml
 description: OpenSSH daemon
 exec: /usr/sbin/sshd
@@ -40,10 +48,14 @@ truncated file is never loaded with the fields parsed before the fault. A final
 line without a trailing newline is a complete line and is accepted; a
 zero-length file is rejected because it has no `exec`.
 
-`daemonctl status|start|stop|restart|validate|list` operates on the supervisor
-through `/run/daemon.sock`; `list` and `status` report unit names. A unit name
-must be shorter than 64 bytes and contain only letters, digits, `.`, `_` and
-`-`; a name with whitespace, control bytes or path separators is rejected
-instead of being echoed into a reply. The host tests under `tests/` cover the
-parser, restart policy, unit-name validation, reply escaping, stop escalation
-and control-socket framing.
+`daemonctl status|start|stop|restart|validate|list|enable NAME|disable NAME`
+operates on the supervisor through `/run/daemon.sock`; `list` and `status`
+report unit names. `enable` and `disable` move a unit between the enabled and
+disabled directories and reconcile the running service immediately. `start`
+only starts units that are not disabled, and a supervisor whose only units are
+disabled stays resident so one can be enabled later. A unit name must be
+shorter than 64 bytes and contain only letters, digits, `.`, `_` and `-`; a
+name with whitespace, control bytes or path separators is rejected instead of
+being echoed into a reply. The host tests under `tests/` cover the parser,
+restart policy, unit-name validation, reply escaping, stop escalation,
+enable/disable file transitions and control-socket framing.
