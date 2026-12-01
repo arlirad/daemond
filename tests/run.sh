@@ -29,9 +29,32 @@ $cc $cflags -I "$root/daemond" \
     -o "$out/units_test"
 "$out/units_test"
 
+daemonctl_socket="${TMPDIR:-/tmp}/astia-daemonctl-$$.sock"
+
+# shellcheck disable=SC2086
+$cc $cflags -I "$root/daemond" \
+    "$root/daemond/tests/daemonctl_path_test.c" -o "$out/daemonctl_path_test"
+"$out/daemonctl_path_test"
+
+# daemonctl is a user program: keep the host libc headers first and take only
+# the daemond protocol header from the Astia libc tree.
+# shellcheck disable=SC2086
+$cc $cflags -I "$root/daemond" -idirafter "$root/libc/include" \
+    -Dmain=cu_daemonctl_main -Dwrite=daemonctl_test_write \
+    -DDAEMON_SOCKET_PATH="\"$daemonctl_socket\"" \
+    -DDAEMON_SOCKET_FALLBACK="\"$daemonctl_socket\"" \
+    -c "$root/daemond/daemonctl.c" -o "$out/daemonctl_write.o"
+# shellcheck disable=SC2086
+$cc $cflags -I "$root/daemond" -idirafter "$root/libc/include" \
+    -DDAEMON_SOCKET_PATH="\"$daemonctl_socket\"" \
+    -DDAEMON_SOCKET_FALLBACK="\"$daemonctl_socket\"" \
+    "$root/daemond/tests/daemonctl_write_test.c" "$out/daemonctl_write.o" \
+    -o "$out/daemonctl_write_test"
+"$out/daemonctl_write_test"
+
 socket_path="${TMPDIR:-/tmp}/astia-daemond-$$.sock"
 fallback_path="${TMPDIR:-/tmp}/astia-daemond-$$-fallback.sock"
-trap 'rm -f "$socket_path" "$fallback_path"' EXIT INT TERM
+trap 'rm -f "$socket_path" "$fallback_path" "$daemonctl_socket"' EXIT INT TERM
 
 # The supervisor runs unchanged on the host; only spawnve() and the socket
 # paths are supplied by this harness.

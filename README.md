@@ -3,7 +3,8 @@
 `daemond` reads one unit per `*.yaml` file from `/etc/daemond/`. The filename
 without `.yaml` is the unit name; there is no `name:` key. A missing directory
 or a directory with no units leaves the supervisor resident and idle so PID 1
-stays alive. The old `/etc/rc` line format is no longer read.
+stays alive. The old `/etc/rc` line format is no longer read. This repository
+builds both the supervisor and its `daemonctl` client.
 
 Units may also be installed under `/etc/daemond/disabled/`. A package can ship
 a unit there so it is available without being started: the supervisor loads it,
