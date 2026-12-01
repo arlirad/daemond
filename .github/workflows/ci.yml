@@ -30,6 +30,9 @@ jobs:
           path: astia
           submodules: false
 
+      - name: Expose the pinned LLVM tools
+        run: echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+
       - name: Initialize the other components
         run: astia/toolchain/init-submodules.sh
 
