@@ -29,6 +29,7 @@ jobs:
           repository: arlirad/astia
           path: astia
           submodules: false
+
       - name: Initialize the other components
         run: astia/toolchain/init-submodules.sh
 
@@ -36,22 +37,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
-            binutils \
-            clang-18 \
-            cmake \
-            cpio \
-            e2fsprogs \
-            g++-aarch64-linux-gnu \
-            gcc-aarch64-linux-gnu \
-            gzip \
-            lld-18 \
-            llvm-18 \
-            mtools \
-            ninja-build \
-            python3 \
-            qemu-system-x86 \
-            xorriso \
-            zstd
+            binutils clang-18 cmake cpio e2fsprogs g++-aarch64-linux-gnu gcc-aarch64-linux-gnu gzip lld-18 llvm-18 mtools ninja-build python3 qemu-system-x86 xorriso zstd
 
       - name: Overlay this component
         run: |
