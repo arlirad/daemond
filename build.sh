@@ -18,13 +18,13 @@ mkdir -p "$out/obj" "$out/obj-daemonctl" "$out/bin"
 for source in daemond.c units.c stop.c reply.c; do
     $clang --target="$target" -ffreestanding -fno-builtin -fno-pic -fno-pie \
         -fno-stack-protector -fno-asynchronous-unwind-tables -mno-red-zone \
-        -nostdinc -isystem "$resource_dir/include" -isystem "$sysroot/include" \
+        -nostdinc -isystem "$resource_dir/include" -isystem "$sysroot/lib/include" -isystem "$sysroot/include" \
         -I"$root" -c "$root/$source" -o "$out/obj/${source%.c}.o"
 done
 
 $clang --target="$target" -ffreestanding -fno-builtin -fno-pic -fno-pie \
     -fno-stack-protector -fno-asynchronous-unwind-tables -mno-red-zone \
-    -nostdinc -isystem "$resource_dir/include" -isystem "$sysroot/include" \
+    -nostdinc -isystem "$resource_dir/include" -isystem "$sysroot/lib/include" -isystem "$sysroot/include" \
     -nostdlib -nostartfiles -nodefaultlibs -static -Wl,-no-pie -Wl,-e,_start \
     -Wl,-Ttext-segment=0x40000000 -o "$out/bin/daemond" \
     "$crt0" "$out"/obj/*.o "$sysroot/lib/libastia_libc.a" "$builtins"
@@ -33,12 +33,12 @@ $clang --target="$target" -ffreestanding -fno-builtin -fno-pic -fno-pie \
 # supervisor's link line: both programs define main().
 $clang --target="$target" -ffreestanding -fno-builtin -fPIE \
     -fno-stack-protector -fno-asynchronous-unwind-tables -mno-red-zone \
-    -nostdinc -isystem "$resource_dir/include" -isystem "$sysroot/include" \
+    -nostdinc -isystem "$resource_dir/include" -isystem "$sysroot/lib/include" -isystem "$sysroot/include" \
     -I"$root" -c "$root/daemonctl.c" -o "$out/obj-daemonctl/daemonctl.o"
 
 $clang --target="$target" -ffreestanding -fno-builtin -fPIE \
     -fno-stack-protector -fno-asynchronous-unwind-tables -mno-red-zone \
-    -nostdinc -isystem "$resource_dir/include" -isystem "$sysroot/include" \
+    -nostdinc -isystem "$resource_dir/include" -isystem "$sysroot/lib/include" -isystem "$sysroot/include" \
     -nostdlib -Wl,-Bdynamic -Wl,-pie -Wl,-e,_start \
     -Wl,--dynamic-linker=/lib/ld.astia.so -Wl,-rpath-link,"$sysroot/lib" \
     -o "$out/bin/daemonctl" "$crt0" "$out/obj-daemonctl/daemonctl.o" \
