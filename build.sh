@@ -1,48 +1,91 @@
 #!/bin/sh
 # Build daemond against the Astia sysroot provided by the libc package.
+#
+# ASTIA_ARCH selects the target (x86_64 default, aarch64).  AArch64 has no
+# userspace dynamic loader yet, so daemonctl is linked statically there.
 set -eu
 
-root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 sysroot=${ASTIA_SYSROOT:-/tmp/astia-zsh-build/sysroot}
 crt0=${ASTIA_CRT0:-$sysroot/lib/crt0.o}
 clang=${CLANG:-clang}
-target=${ASTIA_TARGET:-x86_64-unknown-elf}
+arch=${ASTIA_ARCH:-x86_64}
 jobs=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)}
 out=${DAEMOND_BUILD:-$root/build}
 
+case "$arch" in
+    x86_64)
+        target=${ASTIA_TARGET:-x86_64-unknown-elf}
+        arch_flags=${ASTIA_ARCH_CFLAGS:--mno-red-zone}
+        image_base=${ASTIA_IMAGE_BASE:-0x40000000}
+        base_flag="-Wl,-Ttext-segment=$image_base"
+        builtins_name=libclang_rt.builtins-x86_64.a
+        ;;
+    aarch64)
+        target=${ASTIA_TARGET:-aarch64-unknown-elf}
+        arch_flags=${ASTIA_ARCH_CFLAGS:--mno-outline-atomics}
+        image_base=${ASTIA_IMAGE_BASE:-0x50000000}
+        base_flag="-Wl,--image-base=$image_base"
+        builtins_name=libclang_rt.builtins-aarch64.a
+        ;;
+    *)
+        echo "daemond: unknown ASTIA_ARCH '$arch'" >&2
+        exit 1
+        ;;
+esac
+
 resource_dir=$($clang --target="$target" -print-resource-dir)
-builtins=$resource_dir/lib/linux/libclang_rt.builtins-x86_64.a
+builtins=${ASTIA_BUILTINS:-}
+if [ -z "$builtins" ]; then
+    builtins=$(find "$resource_dir" -name "$builtins_name" -print -quit 2>/dev/null || true)
+fi
+if [ -z "$builtins" ] && [ "$arch" = aarch64 ]; then
+    builtins=$(aarch64-linux-gnu-gcc -print-libgcc-file-name)
+fi
+
+includes="-isystem $resource_dir/include -isystem $sysroot/lib/include -isystem $sysroot/include"
 
 mkdir -p "$out/obj" "$out/obj-daemonctl" "$out/bin"
 
 for source in daemond.c units.c stop.c reply.c; do
     $clang --target="$target" -ffreestanding -fno-builtin -fno-pic -fno-pie \
-        -fno-stack-protector -fno-asynchronous-unwind-tables -mno-red-zone \
-        -nostdinc -isystem "$resource_dir/include" -isystem "$sysroot/lib/include" -isystem "$sysroot/include" \
-        -I"$root" -c "$root/$source" -o "$out/obj/${source%.c}.o"
+        -fno-stack-protector -fno-asynchronous-unwind-tables $arch_flags \
+        -nostdinc $includes -I"$root" \
+        -c "$root/$source" -o "$out/obj/${source%.c}.o"
 done
 
 $clang --target="$target" -ffreestanding -fno-builtin -fno-pic -fno-pie \
-    -fno-stack-protector -fno-asynchronous-unwind-tables -mno-red-zone \
-    -nostdinc -isystem "$resource_dir/include" -isystem "$sysroot/lib/include" -isystem "$sysroot/include" \
+    -fno-stack-protector -fno-asynchronous-unwind-tables $arch_flags \
+    -nostdinc $includes -fuse-ld=lld \
     -nostdlib -nostartfiles -nodefaultlibs -static -Wl,-no-pie -Wl,-e,_start \
-    -Wl,-Ttext-segment=0x40000000 -o "$out/bin/daemond" \
+    $base_flag -o "$out/bin/daemond" \
     "$crt0" "$out"/obj/*.o "$sysroot/lib/libastia_libc.a" "$builtins"
 
-# daemonctl is a normal dynamic user program.  Keep its object out of the
-# supervisor's link line: both programs define main().
-$clang --target="$target" -ffreestanding -fno-builtin -fPIE \
-    -fno-stack-protector -fno-asynchronous-unwind-tables -mno-red-zone \
-    -nostdinc -isystem "$resource_dir/include" -isystem "$sysroot/lib/include" -isystem "$sysroot/include" \
-    -I"$root" -c "$root/daemonctl.c" -o "$out/obj-daemonctl/daemonctl.o"
+$clang --target="$target" -ffreestanding -fno-builtin -fno-pic -fno-pie \
+    -fno-stack-protector -fno-asynchronous-unwind-tables $arch_flags \
+    -nostdinc $includes -I"$root" \
+    -c "$root/daemonctl.c" -o "$out/obj-daemonctl/daemonctl.o"
 
-$clang --target="$target" -ffreestanding -fno-builtin -fPIE \
-    -fno-stack-protector -fno-asynchronous-unwind-tables -mno-red-zone \
-    -nostdinc -isystem "$resource_dir/include" -isystem "$sysroot/lib/include" -isystem "$sysroot/include" \
-    -nostdlib -Wl,-Bdynamic -Wl,-pie -Wl,-e,_start \
-    -Wl,--dynamic-linker=/lib/ld.astia.so -Wl,-rpath-link,"$sysroot/lib" \
-    -o "$out/bin/daemonctl" "$crt0" "$out/obj-daemonctl/daemonctl.o" \
-    "$sysroot/lib/libc.so" "$builtins"
+if [ "${ASTIA_STATIC_TOOLS:-0}" = 1 ] || [ "$arch" = aarch64 ]; then
+    # No AArch64 interpreter yet: one static binary, same startup as daemond.
+    $clang --target="$target" -ffreestanding -fno-builtin -fno-pic -fno-pie \
+        -fno-stack-protector -fno-asynchronous-unwind-tables $arch_flags \
+        -nostdinc $includes -fuse-ld=lld \
+        -nostdlib -nostartfiles -nodefaultlibs -static -Wl,-no-pie -Wl,-e,_start \
+        $base_flag -o "$out/bin/daemonctl" \
+        "$crt0" "$out/obj-daemonctl/daemonctl.o" \
+        "$sysroot/lib/libastia_libc.a" "$builtins"
+else
+    # daemonctl is a normal dynamic user program.  Keep its object out of the
+    # supervisor's link line: both programs define main().
+    $clang --target="$target" -ffreestanding -fno-builtin -fPIE \
+        -fno-stack-protector -fno-asynchronous-unwind-tables $arch_flags \
+        -nostdinc $includes \
+        -fuse-ld=lld -nostdlib -Wl,-Bdynamic -Wl,-pie -Wl,-e,_start \
+        -Wl,--dynamic-linker=/lib/ld.astia.so -Wl,-rpath-link,"$sysroot/lib" \
+        -o "$out/bin/daemonctl" "$crt0" "$out/obj-daemonctl/daemonctl.o" \
+        "$sysroot/lib/libc.so" "$builtins"
+fi
 
 echo "built daemond: $out/bin/daemond"
 echo "built daemonctl: $out/bin/daemonctl"
