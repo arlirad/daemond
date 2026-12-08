@@ -1,8 +1,8 @@
 #!/bin/sh
 # Build daemond against the Astia sysroot provided by the libc package.
 #
-# ASTIA_ARCH selects the target (x86_64 default, aarch64).  AArch64 has no
-# userspace dynamic loader yet, so daemonctl is linked statically there.
+# ASTIA_ARCH selects the target (x86_64 default, aarch64).  Both targets have
+# the dynamic loader, so daemonctl links against libc.so like any user program.
 set -eu
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -61,13 +61,15 @@ $clang --target="$target" -ffreestanding -fno-builtin -fno-pic -fno-pie \
     $base_flag -o "$out/bin/daemond" \
     "$crt0" "$out"/obj/*.o "$sysroot/lib/libastia_libc.a" "$builtins"
 
-$clang --target="$target" -ffreestanding -fno-builtin -fno-pic -fno-pie \
+# Position-independent so the same object links into either the static or the
+# dynamic PIE variant; a static non-PIE link of PIE objects stays valid.
+$clang --target="$target" -ffreestanding -fno-builtin -fPIE \
     -fno-stack-protector -fno-asynchronous-unwind-tables $arch_flags \
     -nostdinc $includes -I"$root" \
     -c "$root/daemonctl.c" -o "$out/obj-daemonctl/daemonctl.o"
 
-if [ "${ASTIA_STATIC_TOOLS:-0}" = 1 ] || [ "$arch" = aarch64 ]; then
-    # No AArch64 interpreter yet: one static binary, same startup as daemond.
+if [ "${ASTIA_STATIC_TOOLS:-0}" = 1 ]; then
+    # One static binary, same startup as daemond.
     $clang --target="$target" -ffreestanding -fno-builtin -fno-pic -fno-pie \
         -fno-stack-protector -fno-asynchronous-unwind-tables $arch_flags \
         -nostdinc $includes -fuse-ld=lld \
