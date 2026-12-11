@@ -19,6 +19,8 @@ case "$arch" in
         arch_flags=${ASTIA_ARCH_CFLAGS:--mno-red-zone}
         image_base=${ASTIA_IMAGE_BASE:-0x40000000}
         base_flag="-Wl,-Ttext-segment=$image_base"
+        # GNU ld accepts -Ttext-segment; lld does not, so only aarch64 forces it.
+        static_link_flags=
         builtins_name=libclang_rt.builtins-x86_64.a
         ;;
     aarch64)
@@ -26,6 +28,7 @@ case "$arch" in
         arch_flags=${ASTIA_ARCH_CFLAGS:--mno-outline-atomics}
         image_base=${ASTIA_IMAGE_BASE:-0x50000000}
         base_flag="-Wl,--image-base=$image_base"
+        static_link_flags=-fuse-ld=lld
         builtins_name=libclang_rt.builtins-aarch64.a
         ;;
     *)
@@ -56,7 +59,7 @@ done
 
 $clang --target="$target" -ffreestanding -fno-builtin -fno-pic -fno-pie \
     -fno-stack-protector -fno-asynchronous-unwind-tables $arch_flags \
-    -nostdinc $includes -fuse-ld=lld \
+    -nostdinc $includes $static_link_flags \
     -nostdlib -nostartfiles -nodefaultlibs -static -Wl,-no-pie -Wl,-e,_start \
     $base_flag -o "$out/bin/daemond" \
     "$crt0" "$out"/obj/*.o "$sysroot/lib/libastia_libc.a" "$builtins"
@@ -72,7 +75,7 @@ if [ "${ASTIA_STATIC_TOOLS:-0}" = 1 ]; then
     # One static binary, same startup as daemond.
     $clang --target="$target" -ffreestanding -fno-builtin -fno-pic -fno-pie \
         -fno-stack-protector -fno-asynchronous-unwind-tables $arch_flags \
-        -nostdinc $includes -fuse-ld=lld \
+        -nostdinc $includes $static_link_flags \
         -nostdlib -nostartfiles -nodefaultlibs -static -Wl,-no-pie -Wl,-e,_start \
         $base_flag -o "$out/bin/daemonctl" \
         "$crt0" "$out/obj-daemonctl/daemonctl.o" \
