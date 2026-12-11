@@ -84,9 +84,10 @@ else
         -fno-stack-protector -fno-asynchronous-unwind-tables $arch_flags \
         -nostdinc $includes \
         -fuse-ld=lld -nostdlib -Wl,-Bdynamic -Wl,-pie -Wl,-e,_start \
+        -Wl,--allow-shlib-undefined \
         -Wl,--dynamic-linker=/lib/ld.astia.so -Wl,-rpath-link,"$sysroot/lib" \
         -o "$out/bin/daemonctl" "$crt0" "$out/obj-daemonctl/daemonctl.o" \
-        "$sysroot/lib/libc.so" "$builtins"
+        "$sysroot/lib/libastiautils.so" "$sysroot/lib/libc.so" "$builtins"
 fi
 
 echo "built daemond: $out/bin/daemond"
