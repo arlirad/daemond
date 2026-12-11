@@ -39,16 +39,27 @@ $cc $cflags -I "$root/daemond" \
 # daemonctl is a user program: keep the host libc headers first and take only
 # the daemond protocol header from the Astia libc tree.
 # shellcheck disable=SC2086
-$cc $cflags -I "$root/daemond" -idirafter "$root/libc/include" \
+$cc $cflags -I "$root/daemond" -I "$root/utils/astiautils/include" \
+    -idirafter "$root/libc/include" \
     -Dmain=cu_daemonctl_main -Dwrite=daemonctl_test_write \
     -DDAEMON_SOCKET_PATH="\"$daemonctl_socket\"" \
     -DDAEMON_SOCKET_FALLBACK="\"$daemonctl_socket\"" \
     -c "$root/daemond/daemonctl.c" -o "$out/daemonctl_write.o"
 # shellcheck disable=SC2086
-$cc $cflags -I "$root/daemond" -idirafter "$root/libc/include" \
+$cc $cflags -I "$root/daemond" -I "$root/utils/astiautils/include" \
+    -idirafter "$root/libc/include" \
+    -DDAEMON_SOCKET_PATH="\"$daemonctl_socket\"" \
+    -DDAEMON_SOCKET_FALLBACK="\"$daemonctl_socket\"" \
+    -Dwrite=daemonctl_test_write -c "$root/utils/astiautils/src/io.c" \
+    -o "$out/daemonctl_io.o"
+$cc $cflags -I "$root/utils/astiautils/include" \
+    -c "$root/utils/astiautils/src/help.c" -o "$out/daemonctl_help.o"
+$cc $cflags -I "$root/daemond" -I "$root/utils/astiautils/include" \
+    -idirafter "$root/libc/include" \
     -DDAEMON_SOCKET_PATH="\"$daemonctl_socket\"" \
     -DDAEMON_SOCKET_FALLBACK="\"$daemonctl_socket\"" \
     "$root/daemond/tests/daemonctl_write_test.c" "$out/daemonctl_write.o" \
+    "$out/daemonctl_io.o" "$out/daemonctl_help.o" \
     -o "$out/daemonctl_write_test"
 "$out/daemonctl_write_test"
 
