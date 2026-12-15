@@ -64,8 +64,9 @@ int main(int argc, char** argv) {
 
     CHECK(pid > 0);
 
-    char          buffer[256] = {0};
-    struct pollfd descriptor  = {master, POLLIN, 0};
+    char buffer[256] = {0};
+
+    struct pollfd descriptor = {master, POLLIN, 0};
 
     CHECK(poll(&descriptor, 1, 5000) > 0);
 
@@ -81,10 +82,9 @@ int main(int argc, char** argv) {
     int  tty = 0, sid = 0, pgrp = 0, foreground = 0;
     char name[128] = {0};
 
-    if (got > 0) {
+    if (got > 0)
         (void) sscanf(buffer, "tty=%d sid=%d pgrp=%d fg=%d name=%127s", &tty, &sid, &pgrp,
                       &foreground, name);
-    }
 
     CHECK(tty == 1);
     CHECK(sid == pid);
