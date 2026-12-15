@@ -50,7 +50,7 @@ includes="-isystem $resource_dir/include -isystem $sysroot/lib/include -isystem 
 
 mkdir -p "$out/obj" "$out/obj-daemonctl" "$out/bin"
 
-for source in daemond.c units.c stop.c reply.c; do
+for source in daemond.c units.c stop.c reply.c tty_spawn.c; do
     $clang --target="$target" -ffreestanding -fno-builtin -fno-pic -fno-pie \
         -fno-stack-protector -fno-asynchronous-unwind-tables $arch_flags \
         -nostdinc $includes -I"$root" \

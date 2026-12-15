@@ -203,6 +203,7 @@ static void test_parse(void) {
                                  "restart: on-failure\n"
                                  "restart-limit: 2\n"
                                  "working-directory: /tmp\n"
+                                 "tty: /dev/ttv0\n"
                                  "environment:\n"
                                  "    PATH: /bin:/usr/bin\n"
                                  "    EMPTY: \"\"\n") == 0);
@@ -232,6 +233,7 @@ static void test_parse(void) {
     CHECK(units[0].failure_only == 1);
     CHECK(units[0].max_restarts == 2);
     CHECK(!strcmp(units[0].working_directory, "/tmp"));
+    CHECK(!strcmp(units[0].tty, "/dev/ttv0"));
     CHECK(units[0].envc == 2);
     CHECK(!strcmp(units[0].envp[0], "PATH=/bin:/usr/bin"));
     CHECK(!strcmp(units[0].envp[1], "EMPTY="));
@@ -687,6 +689,8 @@ int main(void) {
     test_rejected("exec: /bin/true\nexec: /bin/false\n");
     test_rejected("exec: /bin/true\nrestart: sometimes\n");
     test_rejected("exec: /bin/true\nrestart-limit: 99\n");
+    test_rejected("exec: /bin/true\ntty: ttv0\n");
+    test_rejected("exec: /bin/true\ntty: /tmp/console\n");
     test_rejected("exec: /bin/true\nargs:\n\t- value\n");
     test_rejected("exec: /bin/true\n  stray\n");
 

@@ -29,6 +29,12 @@ $cc $cflags -I "$root/daemond" \
     -o "$out/units_test"
 "$out/units_test"
 
+# shellcheck disable=SC2086
+$cc $cflags -I "$root/daemond" \
+    "$root/daemond/tests/tty_spawn_test.c" "$root/daemond/tty_spawn.c" \
+    -o "$out/tty_spawn_test"
+"$out/tty_spawn_test"
+
 daemonctl_socket="${TMPDIR:-/tmp}/astia-daemonctl-$$.sock"
 
 # shellcheck disable=SC2086
@@ -85,11 +91,15 @@ $cc $cflags -I "$root/daemond" -idirafter "$root/libc/include" \
     -c "$root/daemond/reply.c" -o "$out/reply.o"
 # shellcheck disable=SC2086
 $cc $cflags -I "$root/daemond" -idirafter "$root/libc/include" \
+    -c "$root/daemond/tty_spawn.c" -o "$out/tty_spawn.o"
+# shellcheck disable=SC2086
+$cc $cflags -I "$root/daemond" -idirafter "$root/libc/include" \
     -DDAEMON_SOCKET_PATH="\"$socket_path\"" \
     -DDAEMON_SOCKET_FALLBACK="\"$fallback_path\"" \
     "$root/daemond/tests/daemond_stop_test.c" \
     "$root/daemond/tests/host_spawn.c" "$root/daemond/stop.c" \
-    "$out/daemond.o" "$out/units.o" "$out/reply.o" -o "$out/daemond_stop_test"
+    "$out/daemond.o" "$out/units.o" "$out/reply.o" "$out/tty_spawn.o" \
+    -o "$out/daemond_stop_test"
 "$out/daemond_stop_test"
 
 echo "daemond tests ok"
