@@ -23,8 +23,26 @@ args:
 restart: on-failure        # no | always | on-failure
 restart-limit: 3           # 0..16, defaults to 3 when restart is enabled
 working-directory: /
+tty: /dev/ttv0            # optional controlling terminal
 environment:
   PATH: /bin:/usr/bin
+```
+
+`tty:` starts the service the way a getty runs: in a new session, with the
+named `/dev` node as its controlling terminal and as stdin, stdout and stderr.
+Without it the service keeps the supervisor's terminal and process group.
+
+One unit per virtual terminal gives each VT its own shell:
+
+```yaml
+# /etc/daemond/getty-ttv1.yaml
+description: Shell on ttv1
+exec: /bin/zsh
+args:
+  - -f
+  - -i
+tty: /dev/ttv1
+restart: always
 ```
 
 The parser accepts a controlled YAML subset: comments, `key: value` maps,

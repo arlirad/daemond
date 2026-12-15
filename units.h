@@ -30,6 +30,10 @@ struct unit {
 
     char working_directory[UNIT_PATH_MAX];
 
+    /* Optional controlling terminal (a /dev node).  The service starts in its
+     * own session with this tty as stdin/stdout/stderr, like a getty. */
+    char tty[UNIT_PATH_MAX];
+
     int restart;
     int failure_only;
     int max_restarts;

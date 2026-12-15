@@ -2,6 +2,7 @@
 
 #include "reply.h"
 #include "stop.h"
+#include "tty_spawn.h"
 #include "units.h"
 #include <daemon_protocol.h>
 #include <sys/socket.h>
@@ -103,8 +104,11 @@ static int start_service(struct service* service) {
         }
     }
 
-    service->pid  = spawnve(unit->exec, unit->argv, unit->envp[0] ? unit->envp : NULL);
-    service->pgid = service->pid;
+    service->pid =
+        unit->tty[0] ? spawn_on_tty(unit->tty, unit->exec, unit->argv,
+                                    unit->envp[0] ? unit->envp : NULL)
+                     : spawnve(unit->exec, unit->argv, unit->envp[0] ? unit->envp : NULL);
+    service->pgid       = service->pid;
     service->last_error = service->pid < 0 ? errno : 0;
 
     if (directory >= 0) {
@@ -115,7 +119,9 @@ static int start_service(struct service* service) {
         close(directory);
     }
 
-    if (service->pid >= 0 && setpgid(service->pid, service->pid) < 0) {
+    // A tty service is already a session and process-group leader from
+    // setsid(); the parent must not try to move it into a group.
+    if (service->pid >= 0 && !unit->tty[0] && setpgid(service->pid, service->pid) < 0) {
         /* A child which exited in this small race is still reaped normally. */
         if (errno != ESRCH) {
             int error = errno;
@@ -144,7 +150,8 @@ static void report(const char* what, const struct service* service, int error) {
         fprintf(stderr, "daemond: %s: %s\n", what, name);
 }
 
-static struct service* find_service(struct service* services, int count, const char* name) {
+static struct service* find_service(struct service* services, int count,
+                                    const char* name) {
     for (int i = 0; i < count; ++i) {
         if (!strcmp(services[i].unit.name, name))
             return &services[i];
@@ -155,9 +162,8 @@ static struct service* find_service(struct service* services, int count, const c
 
 static int unit_file_path(char* path, size_t capacity, const char* directory,
                           int disabled, const char* name) {
-    const int written =
-        snprintf(path, capacity, "%s%s/%s.yaml", directory,
-                 disabled ? "/disabled" : "", name);
+    const int written = snprintf(path, capacity, "%s%s/%s.yaml", directory,
+                                 disabled ? "/disabled" : "", name);
 
     return written >= 0 && (size_t) written < capacity ? 0 : -1;
 }
@@ -239,8 +245,8 @@ static int stop_service(struct service* service) {
         fprintf(stderr, "daemond: service pid=%d ignored SIGTERM; sent SIGKILL\n",
                 service->pid);
 
-    service->pid  = service->pgid = -1;
-    service->start_on_exit        = 0;
+    service->pid = service->pgid = -1;
+    service->start_on_exit       = 0;
 
     return result < 0 ? -1 : 0;
 }
@@ -383,8 +389,7 @@ static int stop_all_services(struct service* services, int count, int restart) {
 
     if (restart) {
         for (int i = 0; i < count; ++i) {
-            if (services[i].unit.disabled || services[i].pid >= 0 ||
-                !targets[i].exited)
+            if (services[i].unit.disabled || services[i].pid >= 0 || !targets[i].exited)
                 continue;
 
             if (start_service(&services[i]) < 0) {
@@ -820,7 +825,7 @@ static void handle_request(int client, char* request, size_t length,
     if (length && request[length - 1] == '\n')
         request[--length] = '\0';
 
-    command.kind   = -1;
+    command.kind    = -1;
     command.name[0] = '\0';
 
     if (!strcmp(request, "STATUS"))
@@ -875,7 +880,7 @@ static void handle_request(int client, char* request, size_t length,
                 services[i].unit.disabled
                     ? "disabled"
                     : (services[i].pid >= 0 && services[i].enabled ? "running"
-                                                                  : "stopped");
+                                                                   : "stopped");
 
             snprintf(status_line, sizeof status_line,
                      " state=%s restart=%d pid=%d pgid=%d error=%d\n", state,
@@ -960,10 +965,9 @@ static void handle_request(int client, char* request, size_t length,
             strcpy(reply, "ERR unknown unit\n");
         }
         else {
-            const int result = enable ? enable_service(services, count, command.name,
-                                                       unit_directory)
-                                      : disable_service(services, count, command.name,
-                                                        unit_directory);
+            const int result =
+                enable ? enable_service(services, count, command.name, unit_directory)
+                       : disable_service(services, count, command.name, unit_directory);
 
             if (result == 0) {
                 strcpy(reply, enable ? "OK enabled\n" : "OK disabled\n");
@@ -989,8 +993,7 @@ static void handle_request(int client, char* request, size_t length,
 }
 
 static void serve_control_client(struct control_client* client, struct service* services,
-                                 int count, long long now,
-                                 const char* unit_directory) {
+                                 int count, long long now, const char* unit_directory) {
     const enum request_status status = receive_request(client);
     if (status == REQUEST_PENDING) {
         if (now >= client->deadline) {

@@ -20,7 +20,8 @@ enum unit_key {
     KEY_RESTART,
     KEY_RESTART_LIMIT,
     KEY_ENVIRONMENT,
-    KEY_WORKING_DIRECTORY
+    KEY_WORKING_DIRECTORY,
+    KEY_TTY
 };
 
 struct parser {
@@ -280,6 +281,9 @@ static enum unit_key key_for(const char* key) {
     if (!strcmp(key, "working-directory"))
         return KEY_WORKING_DIRECTORY;
 
+    if (!strcmp(key, "tty"))
+        return KEY_TTY;
+
     return KEY_NONE;
 }
 
@@ -396,6 +400,13 @@ static int parse_top_level(struct parser* parser, char* text) {
 
         parser->working_directory_set = 1;
         parser->mode                  = UNIT_MODE_PROSE;
+
+        return 0;
+    case KEY_TTY:
+        if (scalar(value, parser->unit->tty, sizeof parser->unit->tty) < 0)
+            return fail(parser, "malformed 'tty'");
+
+        parser->mode = UNIT_MODE_PROSE;
 
         return 0;
     case KEY_NONE:
@@ -584,6 +595,12 @@ static int parse_unit(const char* path, const char* name, struct unit* unit) {
 
     if (unit->working_directory[0] && unit->working_directory[0] != '/') {
         fprintf(stderr, "daemond: unit %s: 'working-directory' must be absolute\n", name);
+
+        return -1;
+    }
+
+    if (unit->tty[0] && strncmp(unit->tty, "/dev/", 5) != 0) {
+        fprintf(stderr, "daemond: unit %s: 'tty' must name a /dev node\n", name);
 
         return -1;
     }
