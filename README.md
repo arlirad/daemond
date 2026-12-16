@@ -24,9 +24,22 @@ restart: on-failure        # no | always | on-failure
 restart-limit: 3           # 0..16, defaults to 3 when restart is enabled
 working-directory: /
 tty: /dev/ttv0            # optional controlling terminal
+ready-file: /run/app.ready # optional: dependents wait for this file
+provides:                 # group aliases other units can order after
+  - network
+after:                    # ordering only: start after these units/groups
+  - devices
 environment:
   PATH: /bin:/usr/bin
 ```
+
+`after:` names either a unit or a group alias some unit `provides:`. The
+service is started only once every matching unit has been started and, when
+it declares `ready-file:`, has created that file - so a unit whose
+initialisation is asynchronous can announce readiness explicitly. A
+prerequisite that never becomes ready stops blocking after ten seconds, with
+a warning, so one broken unit cannot wedge the boot. Unknown names and
+ordering cycles reject the whole configuration.
 
 `tty:` starts the service the way a getty runs: in a new session, with the
 named `/dev` node as its controlling terminal and as stdin, stdout and stderr.

@@ -21,7 +21,10 @@ enum unit_key {
     KEY_RESTART_LIMIT,
     KEY_ENVIRONMENT,
     KEY_WORKING_DIRECTORY,
-    KEY_TTY
+    KEY_TTY,
+    KEY_AFTER,
+    KEY_PROVIDES,
+    KEY_READY_FILE
 };
 
 struct parser {
@@ -284,6 +287,15 @@ static enum unit_key key_for(const char* key) {
     if (!strcmp(key, "tty"))
         return KEY_TTY;
 
+    if (!strcmp(key, "after"))
+        return KEY_AFTER;
+
+    if (!strcmp(key, "provides"))
+        return KEY_PROVIDES;
+
+    if (!strcmp(key, "ready-file"))
+        return KEY_READY_FILE;
+
     return KEY_NONE;
 }
 
@@ -409,6 +421,27 @@ static int parse_top_level(struct parser* parser, char* text) {
         parser->mode = UNIT_MODE_PROSE;
 
         return 0;
+    case KEY_AFTER:
+        if (*value)
+            return fail(parser, "'after' must be a block list");
+
+        parser->mode = UNIT_MODE_AFTER;
+
+        return 0;
+    case KEY_PROVIDES:
+        if (*value)
+            return fail(parser, "'provides' must be a block list");
+
+        parser->mode = UNIT_MODE_PROVIDES;
+
+        return 0;
+    case KEY_READY_FILE:
+        if (scalar(value, parser->unit->ready_file, sizeof parser->unit->ready_file) < 0)
+            return fail(parser, "malformed 'ready-file'");
+
+        parser->mode = UNIT_MODE_PROSE;
+
+        return 0;
     case KEY_NONE:
     default:
         return fail(parser, "unknown key");
@@ -429,6 +462,33 @@ static int parse_args_item(struct parser* parser, char* item) {
         return fail(parser, "malformed args item");
 
     ++parser->unit->argc;
+
+    return 0;
+}
+
+/* One `- name` entry of an after or provides list.  Both are matched against
+ * unit names, so they use the same character set those are limited to. */
+static int parse_name_item(struct parser* parser, char* item,
+                           char storage[][UNIT_NAME_MAX], int* count, int maximum,
+                           const char* what) {
+    if (*item != '-')
+        return fail(parser, "expected a list item");
+
+    item = trim(item + 1);
+
+    if (!unit_name_valid(item, strlen(item)))
+        return fail(parser, "malformed unit name");
+
+    if (*count == maximum) {
+        char message[64];
+
+        snprintf(message, sizeof message, "too many %s entries", what);
+
+        return fail(parser, message);
+    }
+
+    strcpy(storage[*count], item);
+    ++*count;
 
     return 0;
 }
@@ -563,6 +623,13 @@ static int parse_unit(const char* path, const char* name, struct unit* unit) {
             result = parse_args_item(&parser, text);
         else if (parser.mode == UNIT_MODE_ENVIRONMENT)
             result = parse_environment(&parser, text);
+        else if (parser.mode == UNIT_MODE_AFTER)
+            result = parse_name_item(&parser, text, parser.unit->after_storage,
+                                     &parser.unit->after_count, UNIT_AFTER_MAX, "after");
+        else if (parser.mode == UNIT_MODE_PROVIDES)
+            result = parse_name_item(&parser, text, parser.unit->provides_storage,
+                                     &parser.unit->provides_count, UNIT_PROVIDES_MAX,
+                                     "provides");
         else
             result = fail(&parser, "unexpected indented value");
 
@@ -595,6 +662,12 @@ static int parse_unit(const char* path, const char* name, struct unit* unit) {
 
     if (unit->working_directory[0] && unit->working_directory[0] != '/') {
         fprintf(stderr, "daemond: unit %s: 'working-directory' must be absolute\n", name);
+
+        return -1;
+    }
+
+    if (unit->ready_file[0] && unit->ready_file[0] != '/') {
+        fprintf(stderr, "daemond: unit %s: 'ready-file' must be absolute\n", name);
 
         return -1;
     }
@@ -770,6 +843,93 @@ static int units_scan(const char* directory, int disabled, int report_missing,
     return 0;
 }
 
+/* A unit satisfies an `after` name when it is that unit or provides it. */
+static int unit_satisfies(const struct unit* unit, const char* name) {
+    if (!strcmp(unit->name, name))
+        return 1;
+
+    for (int i = 0; i < unit->provides_count; ++i) {
+        if (!strcmp(unit->provides_storage[i], name))
+            return 1;
+    }
+
+    return 0;
+}
+
+/* Depth-first walk of the ordering graph.  A node seen again while it is still
+ * on the stack closes a cycle; `after` cycles would leave the supervisor
+ * unable to ever start the units involved, so they reject the configuration. */
+static int units_visit_order(int index, const struct unit* units, int count,
+                             unsigned char* state) {
+    if (state[index] == 1) {
+        fprintf(stderr, "daemond: unit %s: 'after' ordering cycle\n", units[index].name);
+
+        return -1;
+    }
+
+    if (state[index] == 2)
+        return 0;
+
+    state[index] = 1;
+
+    for (int entry = 0; entry < units[index].after_count; ++entry) {
+        for (int other = 0; other < count; ++other) {
+            if (!unit_satisfies(&units[other], units[index].after_storage[entry]))
+                continue;
+
+            if (units_visit_order(other, units, count, state) < 0)
+                return -1;
+        }
+    }
+
+    state[index] = 2;
+
+    return 0;
+}
+
+/* Every `after` name must be satisfied by some unit and the graph must be
+ * acyclic; a name nothing answers is a typo that would otherwise silently
+ * order against nothing. */
+static int units_validate_order(const struct unit* units, int count) {
+    for (int i = 0; i < count; ++i) {
+        for (int entry = 0; entry < units[i].after_count; ++entry) {
+            int found = 0;
+
+            for (int other = 0; other < count && !found; ++other) {
+                if (unit_satisfies(&units[other], units[i].after_storage[entry]))
+                    found = 1;
+            }
+
+            if (!found) {
+                fprintf(stderr, "daemond: unit %s: 'after' names unknown unit %s\n",
+                        units[i].name, units[i].after_storage[entry]);
+
+                return -1;
+            }
+        }
+    }
+
+    if (count == 0)
+        return 0;
+
+    unsigned char* state = calloc((size_t) count, 1);
+    if (state == NULL) {
+        fprintf(stderr, "daemond: cannot allocate the ordering state\n");
+
+        return -1;
+    }
+
+    int result = 0;
+
+    for (int i = 0; i < count && result == 0; ++i) {
+        result = units_visit_order(i, units, count, state);
+    }
+
+    free(state);
+
+    return result;
+}
+
 int units_load(const char* directory, struct unit* units, int capacity, int* count) {
     *count = 0;
 
@@ -807,5 +967,5 @@ int units_load(const char* directory, struct unit* units, int capacity, int* cou
         unit_rebind(&units[i]);
     }
 
-    return 0;
+    return units_validate_order(units, *count);
 }

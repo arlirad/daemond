@@ -654,6 +654,81 @@ static void test_disabled_units(void) {
     CHECK(rmdir(disabled) == 0);
 }
 
+static void test_ordering_keys(void) {
+    struct unit units[4];
+
+    int count = 0;
+
+    CHECK(write_file("devd.yaml", "exec: /bin/true\n"
+                                  "ready-file: /run/devd.ready\n"
+                                  "provides:\n"
+                                  "  - devices\n") == 0);
+    CHECK(write_file("dhcpcd.yaml", "exec: /bin/true\n"
+                                    "after:\n"
+                                    "  - devices\n"
+                                    "  - devd\n") == 0);
+
+    CHECK(load(units, 4, &count) == 0);
+    CHECK(count == 2);
+
+    /* Sorted by name: devd first, dhcpcd second. */
+    CHECK(count == 2 && !strcmp(units[0].name, "devd"));
+    CHECK(count == 2 && units[0].provides_count == 1);
+    CHECK(count == 2 && !strcmp(units[0].provides_storage[0], "devices"));
+    CHECK(count == 2 && !strcmp(units[0].ready_file, "/run/devd.ready"));
+    CHECK(count == 2 && !strcmp(units[1].name, "dhcpcd"));
+    CHECK(count == 2 && units[1].after_count == 2);
+    CHECK(count == 2 && !strcmp(units[1].after_storage[0], "devices"));
+    CHECK(count == 2 && !strcmp(units[1].after_storage[1], "devd"));
+
+    remove_file("devd.yaml");
+    remove_file("dhcpcd.yaml");
+
+    /* An after name nothing satisfies is a typo, not a silent no-op. */
+    CHECK(write_file("a.yaml", "exec: /bin/true\nafter:\n  - nowhere\n") == 0);
+
+    count = 0;
+
+    CHECK(load(units, 4, &count) < 0);
+
+    remove_file("a.yaml");
+
+    /* Mutual ordering can never start either unit. */
+    CHECK(write_file("a.yaml", "exec: /bin/true\nafter:\n  - b\n") == 0);
+    CHECK(write_file("b.yaml", "exec: /bin/true\nafter:\n  - a\n") == 0);
+
+    count = 0;
+
+    CHECK(load(units, 4, &count) < 0);
+
+    remove_file("a.yaml");
+    remove_file("b.yaml");
+
+    /* A unit that provides its own prerequisite is a cycle too. */
+    CHECK(write_file("a.yaml", "exec: /bin/true\nprovides:\n  - group\n"
+                               "after:\n  - group\n") == 0);
+
+    count = 0;
+
+    CHECK(load(units, 4, &count) < 0);
+
+    remove_file("a.yaml");
+
+    /* A shared alias is ordered against every provider. */
+    CHECK(write_file("a.yaml", "exec: /bin/true\nprovides:\n  - group\n") == 0);
+    CHECK(write_file("b.yaml", "exec: /bin/true\nprovides:\n  - group\n") == 0);
+    CHECK(write_file("c.yaml", "exec: /bin/true\nafter:\n  - group\n") == 0);
+
+    count = 0;
+
+    CHECK(load(units, 4, &count) == 0);
+    CHECK(count == 3);
+
+    remove_file("a.yaml");
+    remove_file("b.yaml");
+    remove_file("c.yaml");
+}
+
 int main(void) {
     make_root();
     test_parse();
@@ -692,6 +767,10 @@ int main(void) {
     test_rejected("exec: /bin/true\ntty: ttv0\n");
     test_rejected("exec: /bin/true\ntty: /tmp/console\n");
     test_rejected("exec: /bin/true\nargs:\n\t- value\n");
+    test_rejected("exec: /bin/true\nready-file: run/devd.ready\n");
+    test_rejected("exec: /bin/true\nafter: devd\n");
+    test_rejected("exec: /bin/true\nafter:\n  - bad name\n");
+    test_rejected("exec: /bin/true\nprovides:\n  - bad/name\n");
     test_rejected("exec: /bin/true\n  stray\n");
 
     snprintf(command, sizeof command, "rm -rf %s/*", root);
@@ -710,6 +789,10 @@ int main(void) {
     test_empty_file_rejected();
     test_nul_byte_rejected();
 
+    snprintf(command, sizeof command, "rm -rf %s/*", root);
+    (void) system(command);
+
+    test_ordering_keys();
     test_disabled_units();
     test_missing_directory();
     remove_root();
