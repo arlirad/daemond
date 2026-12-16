@@ -26,12 +26,23 @@ enum {
     SERVICE_STOP_GRACE_MS      = 2000,
     SERVICE_STOP_KILL_MS       = 1000,
     CONTROL_REQUEST_TIMEOUT_MS = 5000,
-    CONTROL_CLIENT_MAX         = 16
+    CONTROL_CLIENT_MAX         = 16,
+    /* A prerequisite that never becomes ready must not wedge the boot: after
+     * this long a blocked service starts anyway, with one warning. */
+    ORDERING_TIMEOUT_MS = 10000
 };
 
 struct service {
     struct unit unit;
     int         pid, pgid, restarts, enabled, start_on_exit, last_error;
+
+    /* Ordering state: started is set once the unit has been spawned at least
+     * once and gates its dependents; ordered records that the `after` decision
+     * for this service is final (started, failed, or timed out). */
+    int       started;
+    int       ordered;
+    long long waiting_since;
+    int       wait_reported;
 };
 
 enum command_kind {
@@ -138,7 +149,114 @@ static int start_service(struct service* service) {
 
     service->start_on_exit = 0;
 
+    if (service->pid >= 0) {
+        service->started       = 1;
+        service->waiting_since = 0;
+    }
+
     return service->pid >= 0 ? 0 : -1;
+}
+
+static void report(const char* what, const struct service* service, int error);
+
+/* A unit satisfies an `after` name when it is that unit or provides it. */
+static int service_satisfies(const struct unit* unit, const char* name) {
+    if (!strcmp(unit->name, name))
+        return 1;
+
+    for (int i = 0; i < unit->provides_count; ++i) {
+        if (!strcmp(unit->provides_storage[i], name))
+            return 1;
+    }
+
+    return 0;
+}
+
+/* A prerequisite has done its part once it has been started and, when it
+ * announces readiness through a file, that file exists. */
+static int service_ready(const struct service* dependency) {
+    if (!dependency->started)
+        return 0;
+
+    if (!dependency->unit.ready_file[0])
+        return 1;
+
+    return access(dependency->unit.ready_file, F_OK) == 0;
+}
+
+static int service_dependencies_ready(const struct service* service,
+                                      const struct service* services, int count) {
+    for (int entry = 0; entry < service->unit.after_count; ++entry) {
+        for (int i = 0; i < count; ++i) {
+            if (!service_satisfies(&services[i].unit, service->unit.after_storage[entry]))
+                continue;
+
+            if (!service_ready(&services[i]))
+                return 0;
+        }
+    }
+
+    return 1;
+}
+
+/* Start every enabled service whose `after` prerequisites are satisfied.
+ * Called at startup and from the main loop, which polls ready files every
+ * iteration, so a service starts within one poll interval of its
+ * prerequisites.  Returns the number of services that failed to start. */
+static int start_ordered_services(struct service* services, int count, long long now) {
+    int errors = 0;
+
+    for (int i = 0; i < count; ++i) {
+        struct service* service = &services[i];
+
+        if (service->unit.disabled || !service->enabled)
+            continue;
+
+        if (service->pid >= 0 || service->ordered)
+            continue;
+
+        if (!service_dependencies_ready(service, services, count)) {
+            if (service->waiting_since == 0 && now >= 0)
+                service->waiting_since = now;
+
+            const int timed_out = now >= 0 && service->waiting_since > 0 &&
+                                  now - service->waiting_since >= ORDERING_TIMEOUT_MS;
+
+            if (!timed_out)
+                continue;
+
+            if (!service->wait_reported) {
+                fprintf(stderr,
+                        "daemond: %s: dependencies not ready after %d ms; starting "
+                        "anyway\n",
+                        service->unit.name, ORDERING_TIMEOUT_MS);
+
+                service->wait_reported = 1;
+            }
+        }
+
+        service->ordered = 1;
+
+        if (start_service(service) < 0) {
+            report("cannot start service", service, service->last_error);
+
+            ++errors;
+        }
+    }
+
+    return errors;
+}
+
+/* Is any enabled service still waiting for its ordering decision?  The main
+ * loop must stay resident for it even though it has no running child. */
+static int services_ordering_pending(const struct service* services, int count) {
+    for (int i = 0; i < count; ++i) {
+        if (!services[i].unit.disabled && services[i].enabled && services[i].pid < 0 &&
+            !services[i].ordered)
+            return 1;
+    }
+
+    return 0;
 }
 
 static void report(const char* what, const struct service* service, int error) {
@@ -879,8 +997,11 @@ static void handle_request(int client, char* request, size_t length,
             const char* state =
                 services[i].unit.disabled
                     ? "disabled"
-                    : (services[i].pid >= 0 && services[i].enabled ? "running"
-                                                                   : "stopped");
+                    : (services[i].pid >= 0 && services[i].enabled
+                           ? "running"
+                           : (!services[i].started && services[i].waiting_since
+                                  ? "waiting"
+                                  : "stopped"));
 
             snprintf(status_line, sizeof status_line,
                      " state=%s restart=%d pid=%d pgid=%d error=%d\n", state,
@@ -940,8 +1061,6 @@ static void handle_request(int client, char* request, size_t length,
         }
     }
     else if (command.kind == CMD_START) {
-        int ok = 1;
-
         for (int i = 0; i < count; ++i) {
             if (services[i].unit.disabled)
                 continue;
@@ -949,14 +1068,18 @@ static void handle_request(int client, char* request, size_t length,
             services[i].enabled       = 1;
             services[i].start_on_exit = services[i].pid >= 0;
 
-            if (services[i].pid < 0 && start_service(&services[i]) < 0) {
-                report("cannot start service", &services[i], services[i].last_error);
-
-                ok = 0;
+            /* An explicit start reopens the ordering decision for a unit
+             * that already went through it in an earlier lifetime. */
+            if (services[i].pid < 0) {
+                services[i].ordered       = 0;
+                services[i].waiting_since = 0;
+                services[i].wait_reported = 0;
             }
         }
 
-        strcpy(reply, ok ? "OK started\n" : "ERR start failed\n");
+        const int errors = start_ordered_services(services, count, monotonic_ms());
+
+        strcpy(reply, errors ? "ERR start failed\n" : "OK started\n");
     }
     else if (command.kind == CMD_ENABLE || command.kind == CMD_DISABLE) {
         const int enable = command.kind == CMD_ENABLE;
@@ -1084,12 +1207,7 @@ int astia_daemon_run(const char* unit_directory) {
     signal(SIGINT, terminate_signal);
     fprintf(stderr, "daemond: started\n");
 
-    for (int i = 0; i < count; ++i) {
-        if (start_service(&services[i]) < 0) {
-            report("cannot start service", &services[i], services[i].last_error);
-            ++failures;
-        }
-    }
+    failures += start_ordered_services(services, count, monotonic_ms());
 
     for (int i = 0; i < CONTROL_CLIENT_MAX; ++i) {
         clients[i].fd = -1;
@@ -1101,6 +1219,9 @@ int astia_daemon_run(const char* unit_directory) {
         while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
             reap_child(services, count, pid, status);
         }
+
+        if (services_ordering_pending(services, count))
+            failures += start_ordered_services(services, count, monotonic_ms());
 
         int running = 0, active = 0;
 
@@ -1121,7 +1242,8 @@ int astia_daemon_run(const char* unit_directory) {
 
             break;
         }
-        else if (active > 0 && running == 0) {
+        else if (active > 0 && running == 0 &&
+                 !services_ordering_pending(services, count)) {
             /* Every enabled service has exited and none was restarted.  A
              * configuration with no enabled services stays resident so
              * `daemonctl enable` can start one later. */
