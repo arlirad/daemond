@@ -748,7 +748,8 @@ static void test_ordering_keys(void) {
 
 static void test_flow_lists(void) {
     struct unit units[4];
-    int         count = 0;
+
+    int count = 0;
 
     CHECK(write_file("block.yaml", "exec: /bin/true\n"
                                    "args:\n"
@@ -813,6 +814,7 @@ static void test_flow_lists(void) {
     for (int index = 0; index < count; ++index) {
         if (strcmp(units[index].name, "group") == 0)
             group = index;
+
         if (strcmp(units[index].name, "dependent") == 0)
             dependent = index;
     }

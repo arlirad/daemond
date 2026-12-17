@@ -384,7 +384,8 @@ static int parse_flow_sequence(struct parser* parser, char* text, flow_item_fn i
         }
 
         char* start = cursor;
-        char  quote = '\0';
+
+        char quote = '\0';
 
         while (*cursor) {
             if (quote != '\0') {
@@ -836,7 +837,6 @@ static void report_unit_name(const char* filename) {
 static int units_scan(const char* directory, int disabled, int report_missing,
                       struct unit* units, int capacity, int* count) {
     DIR* handle = opendir(directory);
-
     if (!handle) {
         if (errno == ENOENT) {
             if (report_missing)
