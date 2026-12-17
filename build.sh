@@ -31,6 +31,14 @@ case "$arch" in
         static_link_flags=-fuse-ld=lld
         builtins_name=libclang_rt.builtins-aarch64.a
         ;;
+    i686)
+        target=${ASTIA_TARGET:-i686-linux-gnu}
+        arch_flags=${ASTIA_ARCH_CFLAGS:--mstackrealign}
+        image_base=${ASTIA_IMAGE_BASE:-0x08048000}
+        base_flag="-Wl,--image-base=$image_base"
+        static_link_flags=-fuse-ld=lld
+        builtins_name=libclang_rt.builtins-i386.a
+        ;;
     *)
         echo "daemond: unknown ASTIA_ARCH '$arch'" >&2
         exit 1
