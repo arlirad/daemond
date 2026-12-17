@@ -350,6 +350,8 @@ static enum line_status read_line(FILE* file, char* line, size_t capacity,
     return LINE_OK;
 }
 
+static int parse_args_flow(struct parser* parser, char* value);
+
 static int parse_top_level(struct parser* parser, char* text) {
     char* colon = strchr(text, ':');
     if (!colon)
@@ -378,7 +380,7 @@ static int parse_top_level(struct parser* parser, char* text) {
         return 0;
     case KEY_ARGS:
         if (*value)
-            return fail(parser, "'args' must be a block list");
+            return parse_args_flow(parser, value);
 
         parser->mode = UNIT_MODE_ARGS;
 
@@ -464,6 +466,54 @@ static int parse_args_item(struct parser* parser, char* item) {
     ++parser->unit->argc;
 
     return 0;
+}
+
+/// `args: [ one, two ]` - a flow sequence is the same list as the block form.
+static int parse_args_flow(struct parser* parser, char* value) {
+    const size_t length = strlen(value);
+
+    if (value[0] != '[')
+        return fail(parser, "'args' must be a list");
+
+    if (length < 2 || value[length - 1] != ']')
+        return fail(parser, "'args' list is not closed");
+
+    value[length - 1] = '\0';
+
+    char* item = value + 1;
+
+    int first = 1;
+
+    for (;;) {
+        char* comma = strchr(item, ',');
+        if (comma != NULL)
+            *comma = '\0';
+
+        char* text = trim(item);
+
+        if (*text == '\0') {
+            if (comma == NULL && first)
+                return 0; // the empty list
+
+            return fail(parser, "empty args item");
+        }
+
+        if (parser->unit->argc == UNIT_ARG_MAX)
+            return fail(parser, "too many args");
+
+        if (scalar(text, parser->unit->arg_storage[parser->unit->argc],
+                   sizeof parser->unit->arg_storage[parser->unit->argc]) < 0)
+            return fail(parser, "malformed args item");
+
+        ++parser->unit->argc;
+
+        first = 0;
+
+        if (comma == NULL)
+            return 0;
+
+        item = comma + 1;
+    }
 }
 
 /* One `- name` entry of an after or provides list.  Both are matched against
@@ -728,7 +778,6 @@ static void report_unit_name(const char* filename) {
 static int units_scan(const char* directory, int disabled, int report_missing,
                       struct unit* units, int capacity, int* count) {
     DIR* handle = opendir(directory);
-
     if (!handle) {
         if (errno == ENOENT) {
             if (report_missing)

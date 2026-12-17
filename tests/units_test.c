@@ -729,11 +729,48 @@ static void test_ordering_keys(void) {
     remove_file("c.yaml");
 }
 
+static void test_flow_args(void) {
+    struct unit units[1];
+
+    int count = 0;
+
+    CHECK(write_file("flow.yaml", "exec: /bin/echo\nargs: [ first, second ]\n") == 0);
+    CHECK(load(units, 1, &count) == 0);
+    CHECK(count == 1);
+
+    if (count != 1) {
+        remove_file("flow.yaml");
+
+        return;
+    }
+
+    CHECK(units[0].argc == 2);
+    CHECK(!strcmp(units[0].argv[1], "first"));
+    CHECK(!strcmp(units[0].argv[2], "second"));
+    remove_file("flow.yaml");
+
+    count = 0;
+
+    CHECK(write_file("empty.yaml", "exec: /bin/echo\nargs: []\n") == 0);
+    CHECK(load(units, 1, &count) == 0);
+    CHECK(count == 1 && units[0].argc == 0);
+    remove_file("empty.yaml");
+
+    test_rejected("exec: /bin/true\nargs: [ one\n");
+    test_rejected("exec: /bin/true\nargs: [ one, , two ]\n");
+    test_rejected("exec: /bin/true\nargs: [ one ] trailing\n");
+}
+
 int main(void) {
     make_root();
     test_parse();
 
     char command[200];
+
+    snprintf(command, sizeof command, "rm -rf %s/*", root);
+    (void) system(command);
+
+    test_flow_args();
 
     snprintf(command, sizeof command, "rm -rf %s/*", root);
     (void) system(command);
