@@ -69,11 +69,24 @@ static void check(int condition, const char* expression, int line) {
 static char root[160];
 
 static void make_root(void) {
-    snprintf(root, sizeof root, "/tmp/astia-units-test-%d", (int) getpid());
+    const char* temporary = getenv("TMPDIR");
+
+    if (temporary == NULL || *temporary == '\0')
+        temporary = "/tmp";
+
+    if (snprintf(root, sizeof root, "%s/astia-units-test-%d", temporary,
+                 (int) getpid()) >= (int) sizeof root) {
+        fprintf(stderr, "units_test: root path is too long\n");
+        exit(2);
+    }
 
     char command[200];
 
-    snprintf(command, sizeof command, "rm -rf %s", root);
+    if (snprintf(command, sizeof command, "rm -rf %s", root) >= (int) sizeof command) {
+        fprintf(stderr, "units_test: cleanup command is too long\n");
+        exit(2);
+    }
+
     (void) system(command);
     CHECK(mkdir(root, 0700) == 0);
 }
@@ -105,7 +118,11 @@ static int load(struct unit* units, int capacity, int* count) {
 static void remove_root(void) {
     char command[200];
 
-    snprintf(command, sizeof command, "rm -rf %s", root);
+    if (snprintf(command, sizeof command, "rm -rf %s", root) >= (int) sizeof command) {
+        fprintf(stderr, "units_test: cleanup command is too long\n");
+        exit(2);
+    }
+
     (void) system(command);
 }
 
@@ -729,6 +746,87 @@ static void test_ordering_keys(void) {
     remove_file("c.yaml");
 }
 
+static void test_flow_lists(void) {
+    struct unit units[4];
+
+    int count = 0;
+
+    CHECK(write_file("block.yaml", "exec: /bin/true\n"
+                                   "args:\n"
+                                   "  - one\n"
+                                   "  - two words\n") == 0);
+    CHECK(load(units, 4, &count) == 0);
+    CHECK(count == 1);
+    CHECK(units[0].argc == 2);
+    CHECK(strcmp(units[0].arg_storage[0], "one") == 0);
+    CHECK(strcmp(units[0].arg_storage[1], "two words") == 0);
+    remove_file("block.yaml");
+
+    count = 0;
+
+    CHECK(write_file("flow.yaml", "exec: /bin/true\n"
+                                  "args: [ one, \"two words\", three ]\n") == 0);
+    CHECK(load(units, 4, &count) == 0);
+    CHECK(count == 1);
+    CHECK(units[0].argc == 3);
+    CHECK(strcmp(units[0].arg_storage[0], "one") == 0);
+    CHECK(strcmp(units[0].arg_storage[1], "two words") == 0);
+    CHECK(strcmp(units[0].arg_storage[2], "three") == 0);
+    remove_file("flow.yaml");
+
+    count = 0;
+
+    CHECK(write_file("quoted-block.yaml", "exec: /bin/true\nargs:\n  - \"'x'\"\n") == 0);
+    CHECK(load(units, 4, &count) == 0);
+    CHECK(count == 1);
+    CHECK(units[0].argc == 1);
+    CHECK(strcmp(units[0].arg_storage[0], "'x'") == 0);
+    remove_file("quoted-block.yaml");
+
+    count = 0;
+
+    CHECK(write_file("quoted-flow.yaml", "exec: /bin/true\nargs: [ \"'x'\" ]\n") == 0);
+    CHECK(load(units, 4, &count) == 0);
+    CHECK(count == 1);
+    CHECK(units[0].argc == 1);
+    CHECK(strcmp(units[0].arg_storage[0], "'x'") == 0);
+    remove_file("quoted-flow.yaml");
+
+    count = 0;
+
+    CHECK(write_file("seed.yaml", "exec: /bin/sh\nargs: [ /bin/seed-root ]\n") == 0);
+    CHECK(load(units, 4, &count) == 0);
+    CHECK(count == 1);
+    CHECK(units[0].argc == 1);
+    CHECK(strcmp(units[0].arg_storage[0], "/bin/seed-root") == 0);
+    remove_file("seed.yaml");
+
+    count = 0;
+
+    CHECK(write_file("group.yaml", "exec: /bin/true\nprovides: [ group ]\n") == 0);
+    CHECK(write_file("dependent.yaml", "exec: /bin/true\nafter: [ group ]\n") == 0);
+    CHECK(load(units, 4, &count) == 0);
+    CHECK(count == 2);
+
+    int group     = -1;
+    int dependent = -1;
+
+    for (int index = 0; index < count; ++index) {
+        if (strcmp(units[index].name, "group") == 0)
+            group = index;
+
+        if (strcmp(units[index].name, "dependent") == 0)
+            dependent = index;
+    }
+
+    CHECK(group >= 0 && units[group].provides_count == 1);
+    CHECK(group >= 0 && strcmp(units[group].provides_storage[0], "group") == 0);
+    CHECK(dependent >= 0 && units[dependent].after_count == 1);
+    CHECK(dependent >= 0 && strcmp(units[dependent].after_storage[0], "group") == 0);
+    remove_file("group.yaml");
+    remove_file("dependent.yaml");
+}
+
 int main(void) {
     make_root();
     test_parse();
@@ -794,6 +892,7 @@ int main(void) {
 
     test_ordering_keys();
     test_disabled_units();
+    test_flow_lists();
     test_missing_directory();
     remove_root();
 

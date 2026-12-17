@@ -313,6 +313,130 @@ static int fail_errno(struct parser* parser, const char* message, int error) {
     return -1;
 }
 
+typedef int (*flow_item_fn)(struct parser*, char*);
+
+static int add_arg(struct parser* parser, char* item) {
+    item = trim(item);
+
+    if (!*item)
+        return fail(parser, "empty args item");
+
+    if (parser->unit->argc == UNIT_ARG_MAX)
+        return fail(parser, "too many args");
+
+    if (scalar(item, parser->unit->arg_storage[parser->unit->argc],
+               sizeof parser->unit->arg_storage[parser->unit->argc]) < 0)
+        return fail(parser, "malformed args item");
+
+    ++parser->unit->argc;
+
+    return 0;
+}
+
+static int add_name(struct parser* parser, char* item, char storage[][UNIT_NAME_MAX],
+                    int* count, int maximum, const char* what) {
+    item = trim(item);
+
+    if (!unit_name_valid(item, strlen(item)))
+        return fail(parser, "malformed unit name");
+
+    if (*count == maximum) {
+        char message[64];
+
+        snprintf(message, sizeof message, "too many %s entries", what);
+
+        return fail(parser, message);
+    }
+
+    strcpy(storage[*count], item);
+    ++*count;
+
+    return 0;
+}
+
+static int add_after(struct parser* parser, char* item) {
+    return add_name(parser, item, parser->unit->after_storage, &parser->unit->after_count,
+                    UNIT_AFTER_MAX, "after");
+}
+
+static int add_provides(struct parser* parser, char* item) {
+    return add_name(parser, item, parser->unit->provides_storage,
+                    &parser->unit->provides_count, UNIT_PROVIDES_MAX, "provides");
+}
+
+/* Splits a YAML flow sequence (`[ one, "two words", three ]`) and feeds each
+ * item to `item`.  Quotes protect commas and the closing bracket. */
+static int parse_flow_sequence(struct parser* parser, char* text, flow_item_fn item) {
+    char* cursor = trim(text);
+
+    if (*cursor != '[')
+        return fail(parser, "expected a flow sequence");
+
+    ++cursor;
+
+    for (;;) {
+        cursor = trim(cursor);
+
+        if (*cursor == ']') {
+            ++cursor;
+
+            break;
+        }
+
+        char* start = cursor;
+
+        char quote = '\0';
+
+        while (*cursor) {
+            if (quote != '\0') {
+                if (quote == '"' && *cursor == '\\' && cursor[1]) {
+                    cursor += 2;
+
+                    continue;
+                }
+
+                if (*cursor == quote)
+                    quote = '\0';
+            }
+            else if (*cursor == '"' || *cursor == '\'') {
+                quote = *cursor;
+            }
+            else if (*cursor == ',' || *cursor == ']') {
+                break;
+            }
+
+            ++cursor;
+        }
+
+        if (*cursor == '\0')
+            return fail(parser, "unterminated flow sequence");
+
+        const char terminator = *cursor;
+
+        *cursor = '\0';
+
+        char* value = trim(start);
+
+        if (!*value)
+            return fail(parser, "empty flow sequence item");
+
+        if (item(parser, value) < 0)
+            return -1;
+
+        if (terminator == ']')
+            break;
+
+        ++cursor;
+    }
+
+    cursor = trim(cursor);
+
+    if (*cursor)
+        return fail(parser, "trailing characters after flow sequence");
+
+    return 0;
+}
+
 /* Reads one line without its terminator.  A final line that ends at EOF is a
  * complete line; a read error, an overlong line and an embedded NUL are
  * distinguishable failures so the caller never parses a truncated unit. */
@@ -377,12 +501,16 @@ static int parse_top_level(struct parser* parser, char* text) {
 
         return 0;
     case KEY_ARGS:
-        if (*value)
-            return fail(parser, "'args' must be a block list");
+        if (!*value) {
+            parser->mode = UNIT_MODE_ARGS;
 
-        parser->mode = UNIT_MODE_ARGS;
+            return 0;
+        }
 
-        return 0;
+        if (*value == '[')
+            return parse_flow_sequence(parser, value, add_arg);
+
+        return fail(parser, "'args' must be a block list or flow sequence");
     case KEY_RESTART:
         if (parse_restart(value, parser->unit) < 0)
             return fail(parser, "restart must be no, always or on-failure");
@@ -422,19 +550,27 @@ static int parse_top_level(struct parser* parser, char* text) {
 
         return 0;
     case KEY_AFTER:
-        if (*value)
-            return fail(parser, "'after' must be a block list");
+        if (!*value) {
+            parser->mode = UNIT_MODE_AFTER;
 
-        parser->mode = UNIT_MODE_AFTER;
+            return 0;
+        }
 
-        return 0;
+        if (*value == '[')
+            return parse_flow_sequence(parser, value, add_after);
+
+        return fail(parser, "'after' must be a block list or flow sequence");
     case KEY_PROVIDES:
-        if (*value)
-            return fail(parser, "'provides' must be a block list");
+        if (!*value) {
+            parser->mode = UNIT_MODE_PROVIDES;
 
-        parser->mode = UNIT_MODE_PROVIDES;
+            return 0;
+        }
 
-        return 0;
+        if (*value == '[')
+            return parse_flow_sequence(parser, value, add_provides);
+
+        return fail(parser, "'provides' must be a block list or flow sequence");
     case KEY_READY_FILE:
         if (scalar(value, parser->unit->ready_file, sizeof parser->unit->ready_file) < 0)
             return fail(parser, "malformed 'ready-file'");
@@ -452,18 +588,7 @@ static int parse_args_item(struct parser* parser, char* item) {
     if (*item != '-')
         return fail(parser, "expected a list item");
 
-    item = trim(item + 1);
-
-    if (parser->unit->argc == UNIT_ARG_MAX)
-        return fail(parser, "too many args");
-
-    if (scalar(item, parser->unit->arg_storage[parser->unit->argc],
-               sizeof parser->unit->arg_storage[parser->unit->argc]) < 0)
-        return fail(parser, "malformed args item");
-
-    ++parser->unit->argc;
-
-    return 0;
+    return add_arg(parser, item + 1);
 }
 
 /* One `- name` entry of an after or provides list.  Both are matched against
@@ -474,23 +599,7 @@ static int parse_name_item(struct parser* parser, char* item,
     if (*item != '-')
         return fail(parser, "expected a list item");
 
-    item = trim(item + 1);
-
-    if (!unit_name_valid(item, strlen(item)))
-        return fail(parser, "malformed unit name");
-
-    if (*count == maximum) {
-        char message[64];
-
-        snprintf(message, sizeof message, "too many %s entries", what);
-
-        return fail(parser, message);
-    }
-
-    strcpy(storage[*count], item);
-    ++*count;
-
-    return 0;
+    return add_name(parser, item + 1, storage, count, maximum, what);
 }
 
 static int parse_environment(struct parser* parser, char* text) {
@@ -728,7 +837,6 @@ static void report_unit_name(const char* filename) {
 static int units_scan(const char* directory, int disabled, int report_missing,
                       struct unit* units, int capacity, int* count) {
     DIR* handle = opendir(directory);
-
     if (!handle) {
         if (errno == ENOENT) {
             if (report_missing)
