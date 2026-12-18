@@ -1,3 +1,4 @@
+#include "check.h"
 #include "daemond.h"
 #include <daemon_protocol.h>
 #include <sys/socket.h>
@@ -30,19 +31,6 @@ enum {
     SLOW_DEADLINE_MIN_MS = 4000,
     SLOW_DEADLINE_MAX_MS = 8000
 };
-
-static int failures;
-
-static void check(int condition, const char* expression, int line) {
-    if (condition)
-        return;
-
-    fprintf(stderr, "FAIL daemond_stop_test.c:%d: %s\n", line, expression);
-
-    ++failures;
-}
-
-#define CHECK(condition) check((condition) != 0, #condition, __LINE__)
 
 static long long monotonic_ms(void) {
     struct timespec now;

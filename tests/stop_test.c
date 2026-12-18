@@ -1,3 +1,4 @@
+#include "check.h"
 #include "stop.h"
 #include <sys/wait.h>
 
@@ -6,19 +7,6 @@
 #include <stdio.h>
 #include <time.h>
 #include <unistd.h>
-
-static int failures;
-
-static void check(int condition, const char* expression, int line) {
-    if (condition)
-        return;
-
-    fprintf(stderr, "FAIL stop_test.c:%d: %s\n", line, expression);
-
-    ++failures;
-}
-
-#define CHECK(condition) check((condition) != 0, #condition, __LINE__)
 
 static long long monotonic_ms(void) {
     struct timespec now;

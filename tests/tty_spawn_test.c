@@ -1,3 +1,4 @@
+#include "check.h"
 #include "tty_spawn.h"
 #include <sys/wait.h>
 
@@ -8,19 +9,6 @@
 #include <string.h>
 #include <termios.h>
 #include <unistd.h>
-
-static int failures;
-
-static void check(int condition, const char* expression, int line) {
-    if (condition)
-        return;
-
-    fprintf(stderr, "FAIL tty_spawn_test.c:%d: %s\n", line, expression);
-
-    ++failures;
-}
-
-#define CHECK(condition) check((condition) != 0, #condition, __LINE__)
 
 /* The child half: runs with the pty already as its controlling terminal and
  * prints what the session looks like from inside. */

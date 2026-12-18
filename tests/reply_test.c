@@ -1,21 +1,9 @@
+#include "check.h"
 #include "reply.h"
 #include <daemon_protocol.h>
 
 #include <stdio.h>
 #include <string.h>
-
-static int failures;
-
-static void check(int condition, const char* expression, int line) {
-    if (condition)
-        return;
-
-    fprintf(stderr, "FAIL reply_test.c:%d: %s\n", line, expression);
-
-    ++failures;
-}
-
-#define CHECK(condition) check((condition) != 0, #condition, __LINE__)
 
 static void test_field_escapes_line_breaks(void) {
     char buffer[64];

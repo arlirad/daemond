@@ -1,3 +1,4 @@
+#include "check.h"
 #include "units.h"
 #include <sys/stat.h>
 
@@ -6,8 +7,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-
-static int failures;
 
 static const char* fault_path;
 static long        fault_skip;
@@ -54,17 +53,6 @@ int __wrap_ferror(FILE* file) {
 
     return __real_ferror(file);
 }
-
-static void check(int condition, const char* expression, int line) {
-    if (condition)
-        return;
-
-    fprintf(stderr, "FAIL units_test.c:%d: %s\n", line, expression);
-
-    ++failures;
-}
-
-#define CHECK(condition) check((condition) != 0, #condition, __LINE__)
 
 static char root[160];
 
