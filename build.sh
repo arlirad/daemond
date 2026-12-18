@@ -53,7 +53,7 @@ case "$arch" in
         # astialibc tools/mips64-softfp-builtins.sh); the image base is the
         # kernel's mips64 user layout (0x00400000, below USEG).
         target=${ASTIA_TARGET:-mips64-linux-gnuabi64}
-        arch_flags=${ASTIA_ARCH_CFLAGS:--mabi=64 -ftls-model=local-exec}
+        arch_flags=${ASTIA_ARCH_CFLAGS:--march=mips64 -mabi=64 -mno-abicalls -mno-gpopt -msoft-float -ftls-model=local-exec}
         image_base=${ASTIA_IMAGE_BASE:-0x00400000}
         base_flag="-Wl,--image-base=$image_base -Wl,--gc-sections"
         static_link_flags=-fuse-ld=lld
@@ -72,6 +72,10 @@ if [ -z "$builtins" ]; then
 fi
 if [ -z "$builtins" ] && [ "$arch" = aarch64 ]; then
     builtins=$(aarch64-linux-gnu-gcc -print-libgcc-file-name)
+fi
+if [ -z "$builtins" ] && [ "$arch" = mips64 ]; then
+    echo "daemond: ASTIA_BUILTINS is required for mips64 (soft-float helpers)" >&2
+    exit 1
 fi
 
 includes="-isystem $resource_dir/include -isystem $sysroot/lib/include -isystem $sysroot/include"
