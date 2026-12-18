@@ -48,6 +48,17 @@ case "$arch" in
         static_link_flags=-fuse-ld=lld
         builtins_name=libclang_rt.builtins-powerpc64.a
         ;;
+    mips64)
+        # N64 ABI.  ASTIA_BUILTINS must supply the soft-float helpers (see
+        # astialibc tools/mips64-softfp-builtins.sh); the image base is the
+        # kernel's mips64 user layout (0x00400000, below USEG).
+        target=${ASTIA_TARGET:-mips64-linux-gnuabi64}
+        arch_flags=${ASTIA_ARCH_CFLAGS:--mabi=64 -ftls-model=local-exec}
+        image_base=${ASTIA_IMAGE_BASE:-0x00400000}
+        base_flag="-Wl,--image-base=$image_base -Wl,--gc-sections"
+        static_link_flags=-fuse-ld=lld
+        builtins_name=libclang_rt.builtins-mips64.a
+        ;;
     *)
         echo "daemond: unknown ASTIA_ARCH '$arch'" >&2
         exit 1
