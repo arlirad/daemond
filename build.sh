@@ -1,8 +1,9 @@
 #!/bin/sh
 # Build daemond against the Astia sysroot provided by the libc package.
 #
-# ASTIA_ARCH selects the target (x86_64 default, aarch64).  Both targets have
-# the dynamic loader, so daemonctl links against libc.so like any user program.
+# ASTIA_ARCH selects the target (x86_64 default; aarch64, i686, mips,
+# mips64, armv7, sparc, ppc64 are also supported).  Targets with the dynamic
+# loader link daemonctl against libc.so like any user program.
 set -eu
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
