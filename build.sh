@@ -42,7 +42,7 @@ case "$arch" in
         ;;
     ppc64)
         target=${ASTIA_TARGET:-powerpc64-unknown-linux-gnu}
-        arch_flags=${ASTIA_ARCH_CFLAGS:--mcpu=power8 -mabi=elfv2 -mbig-endian -ftls-model=local-exec}
+        arch_flags=${ASTIA_ARCH_CFLAGS:--mcpu=power8 -mabi=elfv2 -mbig-endian}
         image_base=${ASTIA_IMAGE_BASE:-0x100000000}
         base_flag="-Wl,--image-base=$image_base"
         static_link_flags=-fuse-ld=lld
