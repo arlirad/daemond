@@ -14,6 +14,11 @@ arch=${ASTIA_ARCH:-x86_64}
 jobs=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)}
 out=${DAEMOND_BUILD:-$root/build}
 
+# Supervisor-only flags.  daemonctl is always built -fPIE (possibly against
+# shared libc), where a static TLS model such as local-exec is invalid, so
+# anything TLS-model related must not leak out of the daemond compile/link.
+supervisor_flags=
+
 case "$arch" in
     x86_64)
         target=${ASTIA_TARGET:-x86_64-unknown-elf}
@@ -53,7 +58,8 @@ case "$arch" in
         # astialibc tools/mips64-softfp-builtins.sh); the image base is the
         # kernel's mips64 user layout (0x00400000, below USEG).
         target=${ASTIA_TARGET:-mips64-linux-gnuabi64}
-        arch_flags=${ASTIA_ARCH_CFLAGS:--march=mips64 -mabi=64 -mno-abicalls -mno-gpopt -msoft-float -ftls-model=local-exec}
+        arch_flags=${ASTIA_ARCH_CFLAGS:--march=mips64 -mabi=64 -mno-abicalls -mno-gpopt -msoft-float}
+        supervisor_flags=-ftls-model=local-exec
         image_base=${ASTIA_IMAGE_BASE:-0x00400000}
         base_flag="-Wl,--image-base=$image_base -Wl,--gc-sections"
         static_link_flags=-fuse-ld=lld
@@ -85,12 +91,14 @@ mkdir -p "$out/obj" "$out/obj-daemonctl" "$out/bin"
 for source in daemond.c units.c stop.c reply.c; do
     $clang --target="$target" -ffreestanding -fno-builtin -fno-pic -fno-pie \
         -fno-stack-protector -fno-asynchronous-unwind-tables $arch_flags \
+        $supervisor_flags \
         -nostdinc $includes -I"$root" \
         -c "$root/$source" -o "$out/obj/${source%.c}.o"
 done
 
 $clang --target="$target" -ffreestanding -fno-builtin -fno-pic -fno-pie \
     -fno-stack-protector -fno-asynchronous-unwind-tables $arch_flags \
+    $supervisor_flags \
     -nostdinc $includes $static_link_flags \
     -nostdlib -nostartfiles -nodefaultlibs -static -Wl,-no-pie -Wl,-e,_start \
     $base_flag -o "$out/bin/daemond" \
