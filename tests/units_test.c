@@ -789,6 +789,30 @@ static void test_flow_lists(void) {
     CHECK(strcmp(units[0].arg_storage[0], "/bin/seed-root") == 0);
     remove_file("seed.yaml");
 
+    // A backtick is an ordinary byte: the parser must never interpret it
+    // (a stray '`' argv entry seen on ppc64 came from the unit content, not
+    // from here).
+    count = 0;
+
+    CHECK(write_file("backtick-block.yaml", "exec: /bin/true\nargs:\n  - `-D`\n") == 0);
+    CHECK(load(units, 4, &count) == 0);
+    CHECK(count == 1);
+    CHECK(units[0].argc == 1);
+    CHECK(strcmp(units[0].arg_storage[0], "`-D`") == 0);
+    remove_file("backtick-block.yaml");
+
+    count = 0;
+
+    CHECK(write_file("backtick-flow.yaml", "exec: /bin/true\nargs: [ `-D`, -e, ` ]\n") ==
+          0);
+    CHECK(load(units, 4, &count) == 0);
+    CHECK(count == 1);
+    CHECK(units[0].argc == 3);
+    CHECK(strcmp(units[0].arg_storage[0], "`-D`") == 0);
+    CHECK(strcmp(units[0].arg_storage[1], "-e") == 0);
+    CHECK(strcmp(units[0].arg_storage[2], "`") == 0);
+    remove_file("backtick-flow.yaml");
+
     count = 0;
 
     CHECK(write_file("group.yaml", "exec: /bin/true\nprovides: [ group ]\n") == 0);
