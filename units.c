@@ -629,6 +629,16 @@ static int parse_environment(struct parser* parser, char* text) {
 }
 
 void unit_rebind(struct unit* unit) {
+    /* Start from a fully cleared vector: a stale slot from an earlier load or
+       a copied unit must never be reachable as an argument (the ppc64 sshd
+       saw a lone 0x60 backtick as an extra argv entry). */
+    memset(unit->argv, 0, sizeof unit->argv);
+    memset(unit->envp, 0, sizeof unit->envp);
+
+    for (int i = unit->argc; i < UNIT_ARG_MAX; ++i) {
+        unit->arg_storage[i][0] = '\0';
+    }
+
     unit->argv[0] = unit->exec;
 
     for (int i = 0; i < unit->argc; ++i) {
