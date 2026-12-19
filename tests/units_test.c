@@ -734,6 +734,38 @@ static void test_ordering_keys(void) {
     remove_file("c.yaml");
 }
 
+static void test_rebind_leaves_no_stale_slots(void) {
+    struct unit unit;
+
+    memset(&unit, 0, sizeof unit);
+
+    snprintf(unit.exec, sizeof unit.exec, "/bin/true");
+
+    unit.argc = 3;
+
+    snprintf(unit.arg_storage[0], sizeof unit.arg_storage[0], "a");
+    snprintf(unit.arg_storage[1], sizeof unit.arg_storage[1], "b");
+    snprintf(unit.arg_storage[2], sizeof unit.arg_storage[2], "c");
+
+    unit_rebind(&unit);
+
+    CHECK(strcmp(unit.argv[1], "a") == 0);
+    CHECK(strcmp(unit.argv[2], "b") == 0);
+    CHECK(strcmp(unit.argv[3], "c") == 0);
+    CHECK(unit.argv[4] == NULL);
+
+    // A reload with fewer arguments must not expose the previous slots: the
+    // ppc64 sshd saw a stale lone 0x60 entry as an extra argument.
+    unit.argc = 1;
+
+    unit_rebind(&unit);
+
+    CHECK(strcmp(unit.argv[1], "a") == 0);
+    CHECK(unit.argv[2] == NULL);
+    CHECK(unit.arg_storage[1][0] == '\0');
+    CHECK(unit.arg_storage[2][0] == '\0');
+}
+
 static void test_flow_lists(void) {
     struct unit units[4];
 
@@ -905,6 +937,7 @@ int main(void) {
     test_ordering_keys();
     test_disabled_units();
     test_flow_lists();
+    test_rebind_leaves_no_stale_slots();
     test_missing_directory();
     remove_root();
 
