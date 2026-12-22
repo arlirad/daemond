@@ -133,8 +133,7 @@ static int start_service(struct service* service) {
     // A tty service is already a session and process-group leader from
     // setsid(); the parent must not try to move it into a group.
     if (service->pid >= 0 && !unit->tty[0] && setpgid(service->pid, service->pid) < 0) {
-        /* A child which exited in this small race is still reaped normally. */
-        if (errno != ESRCH) {
+        if (service_process_group_error(errno)) {
             int error = errno;
 
             service->last_error = error;

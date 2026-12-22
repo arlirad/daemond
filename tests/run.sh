@@ -35,6 +35,12 @@ $cc $cflags -I "$root/daemond" \
     -o "$out/tty_spawn_test"
 "$out/tty_spawn_test"
 
+# shellcheck disable=SC2086
+$cc $cflags -I "$root/daemond" \
+    "$root/daemond/tests/process_group_test.c" \
+    -o "$out/process_group_test"
+"$out/process_group_test"
+
 daemonctl_socket="${TMPDIR:-/tmp}/astia-daemonctl-$$.sock"
 
 # shellcheck disable=SC2086
